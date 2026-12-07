@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.6.0] - 2026-12-07
+
+### Added
+
+- Coding observability, opt-in and off by default: set `LINEARB_AGENTIC_ADVISOR_MODES=observability` (or `all`) and, at every Stop and at SessionEnd, the plugin reports what the agent did since the last report as `agentic_advisor.coding_activity`, one event per repo: lines added and removed by edits and by shell commands, edits proposed, applied, rejected and changed by you, files and file types, commits and pull requests, turns, steered turns, interrupts, rejected tool calls, tool calls, subagents, active time and tokens per model, with the session id. Counts only, read from the session transcript; no paths, code or prompts are sent. Needs `python3`.
+
 ## [1.5.3] - 2026-11-24
 
 ### Fixed

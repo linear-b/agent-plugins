@@ -77,11 +77,30 @@ All of this is sent **only to your own LinearB org** — the org your `LINEARB_A
 
 On-prem or regional LinearB? Also add `"LINEARB_API_URL": "https://<your-linearb-api-host>"` (default `https://public-api.linearb.io`). Then **restart Claude Code** (hooks and the skill read the env at launch). If your org's managed settings already set `LINEARB_API_TOKEN`, that value wins over yours. The token is handed to `curl` on stdin, never as a command-line argument, and it is never printed or logged. **Without a token the skill degrades to MEDIUM effort** (it never blocks).
 
+## Coding observability (opt-in, off by default)
+
+Add `"LINEARB_AGENTIC_ADVISOR_MODES": "observability"` (or `"all"`) to the same `env` block, usually through managed settings, and at every `Stop` and at `SessionEnd` the plugin reports what the agent did since the last report as the custom metric **`agentic_advisor.coding_activity`**: one event per repo touched, with `value` = lines the agent added. It reads only Claude Code's own session transcript (including subagents) and prints nothing into the session.
+
+| tag | meaning |
+| --- | --- |
+| `lines_added_total` | all lines the agent added (Edit / Write plus shell); the same number as `value` |
+| `ai_lines_added`, `ai_lines_deleted` | lines written and removed by Edit / Write |
+| `shell_lines_added`, `shell_lines_deleted` | lines changed by shell commands (git checkout, stash, merge and the like don't count) |
+| `edits_proposed`, `edits_applied`, `edits_rejected`, `edits_user_modified` | edit calls, and how many were applied, rejected by you, or changed by you before applying |
+| `files_touched`, `file_types` | number of files, and a count of files per extension such as `py:3,ts:1` |
+| `commits`, `prs` | commits and pull requests the agent created |
+| `turns`, `tool_calls`, `subagents`, `active_time_s` | session activity (idle gaps over 5 minutes don't count) |
+| `turns_steered`, `interrupts`, `tool_rejections`, `session_id` | steering: prompts you stopped (Esc) or tool calls you turned down; `turns_steered` counts each task once |
+| `tokens_input`, `tokens_output`, `tokens_cache_read`, `tokens_cache_creation`, `model`, `model_breakdown` | token use per model |
+| `branch`, `ticket`, `effort`, `plugin_version`, `identity_source`, `event_uuid` | context, as on the effort events |
+
+Every count is on every event, `0` when there was none. Session-wide counts (activity and tokens) go on one repo per report and are `0` on the others, so sums never double-count. **Counts only**: no file paths, code, diffs or prompts are sent; the repo and contributor are identified as on the effort events. It goes only to your own LinearB org, like the rest of the reporting, and `LINEARB_TELEMETRY=0` turns it off. Needs `python3`.
+
 ## Requirements
 
 - **`LINEARB_API_TOKEN`** set (see Setup) — used for both reading signals and reporting. Without it, the skill degrades to MEDIUM rather than failing.
 - `jq`, `git`, and `curl` on PATH (used by the bundled hooks and the skill's API calls).
-- `python3` (optional): without it grades are still reported, but token counts and grading time are left out.
+- `python3` (optional): without it grades are still reported, but token counts and grading time are left out, and coding observability is off.
 - No MCP connector required.
 
 ## Opting out
