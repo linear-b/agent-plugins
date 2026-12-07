@@ -15,6 +15,19 @@ At the start of a code task, a bundled hook auto-invokes the `agentic-advisor` s
 
 Then add `LINEARB_API_TOKEN` to `~/.claude/settings.json` under `env` (see [Setup](#usage-telemetry-on-by-default)) and restart Claude Code — hooks load at startup.
 
+### Kiro CLI
+
+Kiro has no plugin marketplace that carries hooks, so a script installs the skill and its hooks into `~/.kiro`:
+
+```
+git clone https://github.com/linear-b/agent-plugins.git
+agent-plugins/plugins/agentic-advisor/kiro/install.sh
+```
+
+Export `LINEARB_API_TOKEN` in the shell you start Kiro from, then start it with the V3 engine (`kiro-cli --v3`); the hooks are V3 only. Run the script again to update, or with `--uninstall` to remove it. Add `--observability` to also report coding activity: Kiro doesn't read Claude Code's managed settings, so the installer saves the mode instead (`LINEARB_AGENTIC_ADVISOR_MODES` in the shell still wins).
+
+The grade, the hold before the first edit, the effort report and coding activity work as in Claude Code, with `source: kiro`. Edit line counts come from Kiro's before/after copies of each edited file. Not on Kiro: token counts (Kiro records credits, not tokens), lines changed by shell commands, and showing the verdict line as a notice. As in Claude Code, the hold covers Kiro's file-edit tools, not files changed by a shell command.
+
 ## What you'll see
 
 The agent prints a one-line verdict before writing code, e.g.:

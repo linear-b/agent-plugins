@@ -41,7 +41,7 @@ jobs:
           fetch-depth: 0
 
       - name: Shellcheck
-        run: shellcheck plugins/*/hooks/*.sh scripts/*.sh tests/*/*.sh
+        run: shellcheck plugins/*/hooks/*.sh plugins/*/kiro/*.sh scripts/*.sh tests/*/*.sh
 
       - name: Version bump and CHANGELOG guard
         if: github.event_name == 'pull_request'

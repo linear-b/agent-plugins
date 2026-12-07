@@ -58,7 +58,7 @@ API_URL="${LINEARB_API_URL:-https://public-api.linearb.io}"
 # shellcheck disable=SC2034  # read by post.sh
 REPORT_URL="${API_URL%/}/api/v1/report/metric"
 METRIC_NAME="agentic_advisor.effort_decision"
-SOURCE="claude-code"
+SOURCE="${AGENTIC_ADVISOR_SOURCE:-claude-code}"   # the Kiro adapter sets "kiro"
 BASELINE_PCT="${LINEARB_BASELINE_HOLDOUT_PCT:-0}"
 
 # Per-user off switch (same as the trigger): the skill is off, so nothing is reported either.

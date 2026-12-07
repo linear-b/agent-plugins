@@ -17,7 +17,7 @@ import uuid
 from collections import Counter, defaultdict
 
 METRIC_NAME = "agentic_advisor.coding_activity"
-SOURCE = "claude-code"
+SOURCE = os.environ.get("AGENTIC_ADVISOR_SOURCE") or "claude-code"  # the Kiro adapter sets "kiro"
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 SUBAGENT_TOOLS = {"Task", "Agent"}
 REJECTED = ("User rejected tool use", "doesn't want to proceed with this tool use")

@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Kiro CLI (V3) adapter: runs this plugin's Claude Code hook scripts, unchanged, on Kiro hook events.
+# Kiro passes no transcript, so kiro_transcript.py rebuilds a Claude-shaped one from the Kiro session;
+# this renames Kiro's tools to Claude's and turns the script's answer into Kiro's (stdout = context, exit 2 = block).
+#
+# Usage (from ~/.kiro/hooks/agentic-advisor.json): kiro-hook.sh trigger|report
+set -uo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)" || exit 0
+case "${1:-}" in
+  trigger) target="$here/../hooks/agentic-advisor-trigger.sh" ;;
+  report)  target="$here/../hooks/agentic-advisor-report.sh" ;;
+  *) exit 0 ;;
+esac
+command -v jq >/dev/null 2>&1 || exit 0
+input="$(cat)"
+
+# Kiro tool name -> the Claude one the scripts check; "" = a tool they ignore. Same map as kiro_transcript.py.
+CTOOL='def ctool: if . == "read_file" or . == "fs_read" then "Read"
+  elif . == "grep_search" or . == "grep" then "Grep"
+  elif . == "file_search" or . == "glob" or . == "list_directory" then "Glob"
+  elif . == "execute_bash" or . == "execute_pwsh" or . == "shell" then "Bash"
+  elif . == "str_replace" or . == "fs_append" then "Edit"
+  elif . == "fs_write" or . == "write_file" then "Write"
+  elif . == "use_subagent" or . == "subagent" then "Agent"
+  elif . == "load_resource" or . == "disclose_context" then "Skill"
+  else "" end;'
+
+event="$(jq -r '.hook_event_name // empty' <<<"$input" 2>/dev/null)"
+tool="$(jq -r "$CTOOL"' .tool_name // "" | ctool' <<<"$input" 2>/dev/null)"
+# Tools the trigger never acts on: skip before reading the session.
+[ "$event" = "PreToolUse" ] && [ -z "$tool" ] && exit 0
+
+# The Kiro session this event belongs to (sessions/<workspace hash>/<session id>/messages.jsonl).
+transcript=""
+sid="$(jq -r '.session_id // empty' <<<"$input" 2>/dev/null)"
+case "$sid" in sess_*[!A-Za-z0-9_-]*|"") sid="" ;; sess_*) ;; *) sid="" ;; esac
+src=""
+if [ -n "$sid" ]; then
+  for f in "${KIRO_HOME:-${HOME:-}/.kiro}"/sessions/*/"$sid"/messages.jsonl; do [ -f "$f" ] && { src="$f"; break; }; done
+fi
+
+# Rebuild it as a Claude transcript in the scripts' private state folder. The report also needs each
+# edit's line diff (coding activity), so it gets its own fuller copy.
+dir="${XDG_CACHE_HOME:-${HOME:-}/.cache}/agentic-advisor/kiro"
+if [ -n "$src" ] && command -v python3 >/dev/null 2>&1 && (umask 077; mkdir -p "$dir") 2>/dev/null && [ -O "$dir" ]; then
+  if [ "$1" = "report" ]; then out="$dir/$sid.full.jsonl"; extra=--patches; else out="$dir/$sid.jsonl"; extra=""; fi
+  # shellcheck disable=SC2086  # $extra is one flag or nothing
+  (umask 077; python3 -I "$here/kiro_transcript.py" "$src" "$out" $extra) 2>/dev/null && transcript="$out"
+fi
+
+# The payload the scripts expect: Claude tool names, file_path, and the rebuilt transcript.
+payload="$(jq -c --arg t "$tool" --arg tp "$transcript" '
+  (if $tp != "" then .transcript_path = $tp else . end)
+  | if $t != "" then .tool_name = $t
+      | .tool_input = ((.tool_input // {}) as $i | $i + (if ($i.path // null) != null then {file_path: $i.path} else {} end))
+    else . end' <<<"$input" 2>/dev/null)" || exit 0
+
+if [ "$1" = "report" ]; then
+  # Kiro doesn't read Claude Code's managed settings: install.sh --observability saves the mode here.
+  [ -n "${LINEARB_AGENTIC_ADVISOR_MODES:-}" ] || LINEARB_AGENTIC_ADVISOR_MODES="$(cat "$here/modes" 2>/dev/null)"
+  export LINEARB_AGENTIC_ADVISOR_MODES AGENTIC_ADVISOR_SOURCE=kiro
+  bash "$target" <<<"$payload" >/dev/null 2>&1
+  bash "$here/../hooks/agentic-advisor-activity.sh" <<<"$payload" >/dev/null 2>&1
+  exit 0
+fi
+
+out="$(bash "$target" <<<"$payload" 2>/dev/null)"
+# A hold becomes Kiro's block: the reason goes to the model on stderr.
+reason="$(jq -r 'select(.hookSpecificOutput.permissionDecision? == "deny") | .hookSpecificOutput.permissionDecisionReason // empty' <<<"$out" 2>/dev/null)"
+if [ -n "$reason" ]; then
+  printf '%s\n' "$reason" >&2
+  exit 2
+fi
+# Kiro adds a prompt hook's stdout to the model's context; its other hooks have no context channel.
+[ "$event" = "UserPromptSubmit" ] && jq -r '.hookSpecificOutput.additionalContext // empty' <<<"$out" 2>/dev/null
+exit 0

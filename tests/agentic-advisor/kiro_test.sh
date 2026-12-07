@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# Kiro adapter tests: Kiro (V3) hook payloads and session files through kiro-hook.sh, curl stubbed.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+PLUGIN="$ROOT/plugins/agentic-advisor"
+ADAPTER="$PLUGIN/kiro/kiro-hook.sh"
+SID="sess_0b5d1a2e-1111-2222-3333-444455556666"
+
+pass=0; fail=0
+check() {
+  local name=$1; shift
+  if "$@"; then pass=$((pass+1)); printf 'ok   %s\n' "$name"; else fail=$((fail+1)); printf 'FAIL %s\n' "$name"; fi
+}
+
+# Fresh sandbox per test: private HOME and cache, a Kiro session folder, a git repo, stub curl.
+setup() {
+  T="$(mktemp -d)"
+  export HOME="$T/home" XDG_CACHE_HOME="$T/cache" KIRO_HOME="$T/home/.kiro"
+  SESSION="$KIRO_HOME/sessions/9f8e7d6c5b4a3921/$SID/messages.jsonl"
+  mkdir -p "$HOME" "$T/bin" "$T/curl" "$(dirname "$SESSION")"
+  : > "$SESSION"
+  REPO="$T/repo"
+  git init -q "$REPO"
+  git -C "$REPO" config user.email dev@example.com
+  git -C "$REPO" remote add origin git@github.com:acme/widgets.git
+  cat > "$T/bin/curl" <<STUB
+#!/usr/bin/env bash
+while [ \$# -gt 0 ]; do
+  case "\$1" in --data-binary) tmp="\$(mktemp "$T/payload.XXXXXX")"; cat "\${2#@}" > "\$tmp"; mv "\$tmp" "$T/curl/call.\${tmp##*.}"; shift ;; esac
+  shift
+done
+cat >/dev/null
+STUB
+  chmod +x "$T/bin/curl"
+  export PATH="$T/bin:$PATH"
+  export LINEARB_API_TOKEN="test-token"
+  unset LINEARB_TELEMETRY LINEARB_AGENTIC_ADVISOR_ENABLED LINEARB_BASELINE_HOLDOUT_PCT AGENTIC_ADVISOR_SOURCE
+}
+teardown() { rm -rf "$T"; }
+
+# Kiro session records, as Kiro V3 writes them.
+add() { printf '{"id":"%s","timestamp":"2026-01-01T00:00:%02dZ","payload":%s}\n' "$RANDOM" "$(wc -l < "$SESSION")" "$1" >> "$SESSION"; }
+add_skill()     { add '{"type":"tool_call","toolCallId":"t1","toolName":"load_resource","args":{"id":"skill::agentic-advisor"}}'; }
+add_skill_v2()  { add '{"type":"tool_call","toolCallId":"t2","toolName":"disclose_context","args":{"name":"agentic-advisor"},"kind":"other"}'; }
+add_say()       { add "$(jq -cn --arg t "$1" '{type:"assistant",operationType:"Say",content:$t}')"; }
+add_reasoning() { add "$(jq -cn --arg t "$1" '{type:"assistant",operationType:"Reasoning",content:$t}')"; }
+add_printf()    { add "$(jq -cn --arg c "printf '%s\\n' '$1'" '{type:"tool_call",toolCallId:"t3",toolName:"execute_bash",args:{command:$c},kind:"execute"}')"; }
+# An applied str_replace, with Kiro's before/after snapshots of the file. $1 file, $2 before, $3 after.
+add_edit() {
+  local snaps; snaps="$(dirname "$SESSION")/snapshots"
+  mkdir -p "$snaps/b1/$(dirname "$1")" "$snaps/a1/$(dirname "$1")" "$REPO/$(dirname "$1")"
+  printf '%s' "$2" > "$snaps/b1/$1"; printf '%s' "$3" > "$snaps/a1/$1"; printf '%s' "$3" > "$REPO/$1"
+  add "$(jq -cn --arg p "$REPO/$1" '{type:"tool_call",toolCallId:"e1",toolName:"str_replace",args:{path:$p,oldStr:"x",newStr:"y"}}')"
+  add "$(jq -cn --arg p "$REPO/$1" --arg sid "$SID" --arg r "$1" '{type:"tool_result",toolCallId:"e1",success:true,kind:"edit",filePath:$p,
+    _meta:{kiro:{checkpoint:{original:"kiro-snapshot-v2://\($sid):b1/?originalPath%3D\($r)",modified:"kiro-snapshot-v2://\($sid):a1/?originalPath%3D\($r)"}}}}')"
+}
+LOW='> LinearB: widgets — Kept effort (low; rework 1.2%) — lean diff.'
+MEDIUM='> LinearB: widgets — Kept effort (medium; rework 6.5%) — focused diff.'
+
+payload() { # $1 event, $2 extra json fields, $3 session id (default $SID)
+  printf '{"hook_event_name":"%s","session_id":"%s","cwd":"%s"%s}' "$1" "${3:-$SID}" "$REPO" "${2:-}"
+}
+edit()  { printf ',"tool_name":"str_replace","tool_input":{"path":"%s","oldStr":"a","newStr":"b","replace_all":false}' "$REPO/$1"; }
+toolp() { printf ',"tool_name":"%s","tool_input":{"path":"%s"}' "$1" "$REPO/$2"; }
+run() { out="$(payload "$2" "${3:-}" "${4:-}" | "$ADAPTER" "$1" 2>"$T/err")"; rc=$?; err="$(cat "$T/err")"; }
+
+allowed() { [ "$rc" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]; }
+blocked() { [ "$rc" -eq 2 ] && [ -z "$out" ] && grep -q "$1" <<<"$err"; }
+ncalls()  { find "$T/curl" -type f | wc -l | tr -d ' '; }
+await_calls() { local _; for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(ncalls)" -ge "$1" ] && return; sleep 0.2; done; }
+
+setup
+run trigger UserPromptSubmit ',"prompt":"fix ABC-123 in the parser"'
+plain_nudge() { [ "$rc" -eq 0 ] && grep -q "agentic-advisor" <<<"$out" && ! jq -e . <<<"$out" >/dev/null 2>&1; }
+check "prompt: a ticket prompt adds the skill guidance as plain context" plain_nudge
+teardown
+
+setup
+run trigger PreToolUse "$(edit src/app.py)"
+check "hold: a source edit before the skill ran is blocked with the reason on stderr" blocked "agentic-advisor"
+teardown
+
+setup
+add_skill; add_say "$LOW"
+run trigger PreToolUse "$(edit src/app.py)"
+check "hold: a verdict the user saw releases the edit" allowed
+teardown
+
+setup
+add_skill_v2; add_say "$LOW"
+run trigger PreToolUse "$(edit src/app.py)"
+check "hold: an older Kiro's disclose_context skill load counts too" allowed
+teardown
+
+setup
+add_skill; add_printf "$LOW"
+run trigger PreToolUse "$(toolp fs_write src/new.py)"
+check "hold: a printf verdict releases a whole-file write" allowed
+teardown
+
+setup
+add_skill; add_reasoning "$LOW"
+run trigger PreToolUse "$(edit src/app.py)"
+check "hold: a verdict only in thinking does not count" blocked "isn.t recorded yet"
+teardown
+
+setup
+add_skill; add_say "$MEDIUM"
+run trigger PreToolUse "$(edit src/app.py)"
+check "hold: a medium grade asks for the stage 2 line first" blocked "Stage 2"
+teardown
+
+setup
+run trigger PreToolUse "$(toolp read_file src/app.py)"
+check "hold: reads are never blocked" allowed
+run trigger PreToolUse ',"tool_name":"web_fetch","tool_input":{"url":"https://example.com"}'
+check "hold: tools the advisor ignores pass straight through" allowed
+run trigger PreToolUse "$(edit README.md)"
+check "hold: docs edits are never blocked" allowed
+teardown
+
+setup
+add_skill; add_say "$LOW"
+run trigger PreToolUse "$(edit src/app.py)" "sess_../../../etc"
+check "hold: a malformed session id reads no session and fails open" allowed
+teardown
+
+setup
+add_skill; add_say "$LOW"
+run report Stop
+await_calls 1
+from_kiro() { [ "$(ncalls)" = 1 ] && cat "$T"/curl/call.* | jq -e '.source == "kiro" and .tags.effort_level == "LOW"' >/dev/null; }
+check "report: the verdict is reported once, tagged as coming from Kiro" from_kiro
+teardown
+
+setup
+add_skill; add_say "$LOW"
+add_edit src/app.py $'a\nb\nc\n' $'a\nB\nc\nd\n'
+LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
+await_calls 2
+activity() {
+  cat "$T"/curl/call.* | jq -se 'map(select(.metric_name == "agentic_advisor.coding_activity")) | length == 1 and (.[0]
+    | .source == "kiro" and .tags.tool == "kiro" and .tags.ai_lines_added == "2" and .tags.ai_lines_deleted == "1"
+      and .tags.edits_applied == "1" and .tags.repo == "widgets")' >/dev/null
+}
+check "activity: an edit's lines come from Kiro's snapshots, tagged as Kiro" activity
+teardown
+
+setup
+add_skill; add_say "$LOW"
+add_edit src/app.py $'a\n' $'b\n'
+run report Stop
+await_calls 1
+no_activity() { ! cat "$T"/curl/call.* | grep -q coding_activity; }
+check "activity: off unless observability is on" no_activity
+teardown
+
+setup
+"$PLUGIN/kiro/install.sh" --observability >/dev/null
+modes_saved() { [ "$(cat "$KIRO_HOME/agentic-advisor/kiro/modes")" = observability ]; }
+check "install: --observability saves the mode for the hooks" modes_saved
+teardown
+
+setup
+"$PLUGIN/kiro/install.sh" >/dev/null
+hooks="$KIRO_HOME/hooks/agentic-advisor.json"
+installed() {
+  [ -f "$KIRO_HOME/skills/agentic-advisor/SKILL.md" ] && [ -x "$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh" ] \
+    && [ -f "$KIRO_HOME/agentic-advisor/.claude-plugin/plugin.json" ] \
+    && jq -e '[.hooks[].trigger] == ["UserPromptSubmit","PreToolUse","Stop","SessionEnd"]' "$hooks" >/dev/null \
+    && jq -e --arg run "$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh " 'all(.hooks[]; .action.command | startswith($run))' "$hooks" >/dev/null
+}
+check "install: the skill, the scripts and four hooks land in ~/.kiro" installed
+"$PLUGIN/kiro/install.sh" --uninstall >/dev/null
+removed() { [ ! -e "$KIRO_HOME/agentic-advisor" ] && [ ! -e "$KIRO_HOME/skills/agentic-advisor" ] && [ ! -e "$hooks" ]; }
+check "install: --uninstall removes all of it" removed
+teardown
+
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]
