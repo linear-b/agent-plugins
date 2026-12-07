@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections import Counter, defaultdict
@@ -413,8 +414,9 @@ def _collect_window(transcript, state_file):
     collected = collect(records, make_repo_root(), calls, context)
     # Save state before reporting: a lost POST drops one window, a resent one would double-count it.
     # Calls still waiting for a result carry over; interrupted ones never settle, so keep only the newest.
-    tmp = f"{state_file}.{os.getpid()}"
-    with open(tmp, "w") as f:
+    # mkstemp: a fresh O_EXCL file, so a link planted at a predictable name is never followed.
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(state_file) or ".", prefix=os.path.basename(state_file) + ".")
+    with os.fdopen(fd, "w") as f:
         json.dump({"offsets": offsets, "calls": dict(list(calls.items())[-MAX_CARRIED_CALLS:]), "context": context}, f)
     os.replace(tmp, state_file)
     return collected

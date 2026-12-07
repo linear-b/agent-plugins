@@ -335,6 +335,18 @@ def test_a_report_waits_for_another_report_of_the_same_session(tmp_path, capsys)
     assert capsys.readouterr().out == "" and not state.exists()  # nothing read, so the next report still has it
 
 
+def test_a_link_planted_at_the_old_temp_name_is_not_followed(tmp_path):
+    transcript, state = tmp_path / "s.jsonl", tmp_path / "s.activity"
+    transcript.write_text(json.dumps({"type": "user", "cwd": A, "message": {"content": "go"}}) + "\n")
+    victim = tmp_path / "victim"
+    victim.write_text("keep")
+    pathlib.Path(f"{state}.{os.getpid()}").symlink_to(victim)
+
+    ca._collect_window(str(transcript), str(state))
+
+    assert victim.read_text() == "keep" and json.loads(state.read_text())["offsets"]
+
+
 def test_main_reports_each_window_once(tmp_path, capsys):
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
