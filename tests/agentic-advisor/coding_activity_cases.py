@@ -134,10 +134,12 @@ def test_commits_and_created_prs():
 
 def test_git_commands_inside_a_heredoc_are_text_not_commands():
     diff = {"files": [{"filePath": f"{A}/README.md", "hunks": patch("+a", "+b")}]}
-    command = "cat > README.md <<'EOF'\ngit checkout feature\ngit commit -m example\nEOF"
-    records = [tool_use("b1", "Bash", command=command), tool_result("b1", {"bashEditDiff": diff})]
+    for delim in ("'EOF'", "'DOC-END'", "DOC.END"):
+        end = delim.strip("'")
+        command = f"cat > README.md <<{delim}\ngit checkout feature\ngit commit -m example\n{end}"
+        records = [tool_use("b1", "Bash", command=command), tool_result("b1", {"bashEditDiff": diff})]
 
-    assert counts(records)[A] == {"shell_lines_added": 2, "shell_lines_deleted": 0}
+        assert counts(records)[A] == {"shell_lines_added": 2, "shell_lines_deleted": 0}, delim
 
 
 def test_a_subagent_in_another_repo_does_not_move_the_session():

@@ -32,7 +32,7 @@ GIT_TREE_OP = re.compile(
 # Claude Code tags a commit from git's output, so a quiet `git commit -q` needs this fallback.
 GIT_COMMIT = re.compile(_GIT + r"commit\b(?![^;&|\n]*--dry-run)", re.M)
 COMMAND_DIR = re.compile(r"^\s*cd\s+(\S+)\s*&&|\bgit\s+-C\s+(\S+)")
-HEREDOC = re.compile(r"(<<-?\s*(['\"]?)(\w+)\2[^\n]*\n).*?\n[ \t]*\3[ \t]*(?=\n|$)", re.S)
+HEREDOC = re.compile(r"(<<-?\s*(['\"]?)([^\s'\"<>;&|()]+)\2[^\n]*\n).*?\n[ \t]*\3[ \t]*(?=\n|$)", re.S)
 
 
 def _shell_code(command):
