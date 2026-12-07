@@ -58,7 +58,7 @@ API_URL="${LINEARB_API_URL:-https://public-api.linearb.io}"
 # shellcheck disable=SC2034  # read by post.sh
 REPORT_URL="${API_URL%/}/api/v1/report/metric"
 METRIC_NAME="agentic_advisor.effort_decision"
-SOURCE="claude-code"
+SOURCE="${AGENTIC_ADVISOR_SOURCE:-claude-code}"   # the Kiro adapter sets "kiro"
 BASELINE_PCT="${LINEARB_BASELINE_HOLDOUT_PCT:-0}"
 
 # Per-user off switch (same as the trigger): the skill is off, so nothing is reported either.
@@ -260,6 +260,8 @@ PY
   [ -n "$parsed" ] || parsed='{}'
   grading_tokens="$(numstr grading_tokens)"
   coding_tokens="$(numstr coding_tokens)"
+  # Kiro sessions carry no token usage: leave it unset rather than report zero.
+  if [ "$SOURCE" = "kiro" ]; then grading_tokens=""; coding_tokens=""; fi
   grading_duration="$(numstr grading_duration_s)"
   has_edit="$(jq -r '.has_edit // false' <<<"$parsed" 2>/dev/null || echo false)"
 }

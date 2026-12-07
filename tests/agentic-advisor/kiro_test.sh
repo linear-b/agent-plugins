@@ -1,0 +1,315 @@
+#!/usr/bin/env bash
+# Kiro adapter tests: Kiro (V3) hook payloads and session files through kiro-hook.sh, curl stubbed.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+PLUGIN="$ROOT/plugins/agentic-advisor"
+ADAPTER="$PLUGIN/kiro/kiro-hook.sh"
+SID="sess_0b5d1a2e-1111-2222-3333-444455556666"
+
+pass=0; fail=0
+check() {
+  local name=$1; shift
+  if "$@"; then pass=$((pass+1)); printf 'ok   %s\n' "$name"; else fail=$((fail+1)); printf 'FAIL %s\n' "$name"; fi
+}
+
+# Fresh sandbox per test: private HOME and cache, a Kiro session folder, a git repo, stub curl.
+setup() {
+  T="$(mktemp -d)"; N=0
+  export HOME="$T/home" XDG_CACHE_HOME="$T/cache" KIRO_HOME="$T/home/.kiro"
+  SESSION="$KIRO_HOME/sessions/9f8e7d6c5b4a3921/$SID/messages.jsonl"
+  mkdir -p "$HOME" "$T/bin" "$T/curl" "$(dirname "$SESSION")"
+  : > "$SESSION"
+  REPO="$T/repo"
+  git init -q "$REPO"
+  git -C "$REPO" config user.email dev@example.com
+  git -C "$REPO" remote add origin git@github.com:acme/widgets.git
+  cat > "$T/bin/curl" <<STUB
+#!/usr/bin/env bash
+while [ \$# -gt 0 ]; do
+  case "\$1" in --data-binary) tmp="\$(mktemp "$T/payload.XXXXXX")"; cat "\${2#@}" > "\$tmp"; mv "\$tmp" "$T/curl/call.\${tmp##*.}"; shift ;; esac
+  shift
+done
+cat >/dev/null
+STUB
+  chmod +x "$T/bin/curl"
+  export PATH="$T/bin:$PATH"
+  export LINEARB_API_TOKEN="test-token"
+  unset LINEARB_TELEMETRY LINEARB_AGENTIC_ADVISOR_ENABLED LINEARB_BASELINE_HOLDOUT_PCT AGENTIC_ADVISOR_SOURCE
+}
+teardown() { rm -rf "$T" 2>/dev/null || { sleep 0.5; rm -rf "$T"; }; }   # a backgrounded post may still be writing
+
+# Kiro session records, as Kiro V3 writes them.
+# Timestamps keep rising across a rewrite, as Kiro's do.
+add() { N=$((N+1)); printf '{"id":"%s","timestamp":"2026-01-01T00:%02d:%02dZ","payload":%s}\n' "$RANDOM" $((N/60)) $((N%60)) "$1" >> "$SESSION"; }
+add_skill()     { add '{"type":"tool_call","toolCallId":"t1","toolName":"load_resource","args":{"id":"skill::agentic-advisor"}}'; }
+add_skill_v2()  { add '{"type":"tool_call","toolCallId":"t2","toolName":"disclose_context","args":{"name":"agentic-advisor"},"kind":"other"}'; }
+add_say()       { add "$(jq -cn --arg t "$1" '{type:"assistant",operationType:"Say",content:$t}')"; }
+add_reasoning() { add "$(jq -cn --arg t "$1" '{type:"assistant",operationType:"Reasoning",content:$t}')"; }
+add_printf()    { add "$(jq -cn --arg c "printf '%s\\n' '$1'" '{type:"tool_call",toolCallId:"t3",toolName:"execute_bash",args:{command:$c},kind:"execute"}')"; }
+# An applied str_replace, with Kiro's before/after snapshots of the file. $1 file, $2 before, $3 after, $4 call id.
+add_edit() {
+  local snaps id="${4:-e1}"; snaps="$KIRO_HOME/sessions/9f8e7d6c5b4a3921/$SID/snapshots"   # subagents share the session's
+  mkdir -p "$snaps/b$id/$(dirname "$1")" "$snaps/a$id/$(dirname "$1")" "$REPO/$(dirname "$1")"
+  printf '%s' "$2" > "$snaps/b$id/$1"; printf '%s' "$3" > "$snaps/a$id/$1"; printf '%s' "$3" > "$REPO/$1"
+  add_call "$id" str_replace "$REPO/$1"
+  add "$(jq -cn --arg id "$id" --arg p "$REPO/$1" --arg sid "$SID" --arg r "$1" '{type:"tool_result",toolCallId:$id,success:true,kind:"edit",filePath:$p,
+    _meta:{kiro:{checkpoint:{original:"kiro-snapshot-v2://\($sid):b\($id)/?originalPath%3D\($r)",modified:"kiro-snapshot-v2://\($sid):a\($id)/?originalPath%3D\($r)"}}}}')"
+}
+add_call() { add "$(jq -cn --arg id "$1" --arg t "$2" --arg p "$3" '{type:"tool_call",toolCallId:$id,toolName:$t,args:{path:$p,oldStr:"x",newStr:"y"}}')"; }
+activity_events() { cat "$T"/curl/call.* 2>/dev/null | jq -sc 'map(select(.metric_name == "agentic_advisor.coding_activity"))'; }
+LOW='> LinearB: widgets — Kept effort (low; rework 1.2%) — lean diff.'
+MEDIUM='> LinearB: widgets — Kept effort (medium; rework 6.5%) — focused diff.'
+
+payload() { # $1 event, $2 extra json fields, $3 session id (default $SID)
+  printf '{"hook_event_name":"%s","session_id":"%s","cwd":"%s"%s}' "$1" "${3:-$SID}" "$REPO" "${2:-}"
+}
+edit()  { printf ',"tool_name":"str_replace","tool_input":{"path":"%s","oldStr":"a","newStr":"b","replace_all":false}' "$REPO/$1"; }
+toolp() { printf ',"tool_name":"%s","tool_input":{"path":"%s"}' "$1" "$REPO/$2"; }
+run() { out="$(payload "$2" "${3:-}" "${4:-}" | "$ADAPTER" "$1" 2>"$T/err")"; rc=$?; err="$(cat "$T/err")"; }
+
+allowed() { [ "$rc" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]; }
+blocked() { [ "$rc" -eq 2 ] && [ -z "$out" ] && grep -q "$1" <<<"$err"; }
+ncalls()  { find "$T/curl" -type f | wc -l | tr -d ' '; }
+await_calls() { local _; for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(ncalls)" -ge "$1" ] && return; sleep 0.2; done; }
+
+setup
+run trigger UserPromptSubmit ',"prompt":"fix ABC-123 in the parser"'
+plain_nudge() { [ "$rc" -eq 0 ] && grep -q "agentic-advisor" <<<"$out" && ! jq -e . <<<"$out" >/dev/null 2>&1; }
+check "prompt: a ticket prompt adds the skill guidance as plain context" plain_nudge
+teardown
+
+setup
+run trigger PreToolUse "$(edit src/app.py)"
+check "hold: a source edit before the skill ran is blocked with the reason on stderr" blocked "agentic-advisor"
+teardown
+
+setup
+add_skill; add_say "$LOW"
+run trigger PreToolUse "$(edit src/app.py)"
+check "hold: a verdict the user saw releases the edit" allowed
+teardown
+
+setup
+add_skill_v2; add_say "$LOW"
+run trigger PreToolUse "$(edit src/app.py)"
+check "hold: an older Kiro's disclose_context skill load counts too" allowed
+teardown
+
+setup
+add_skill; add_printf "$LOW"
+run trigger PreToolUse "$(toolp fs_write src/new.py)"
+check "hold: a printf verdict releases a whole-file write" allowed
+teardown
+
+setup
+add_skill; add_reasoning "$LOW"
+run trigger PreToolUse "$(edit src/app.py)"
+check "hold: a verdict only in thinking does not count" blocked "isn.t recorded yet"
+teardown
+
+setup
+add_skill; add_say "$MEDIUM"
+run trigger PreToolUse "$(edit src/app.py)"
+check "hold: a medium grade asks for the stage 2 line first" blocked "Stage 2"
+teardown
+
+setup
+run trigger PreToolUse ',"tool_name":"invoke_sub_agent","tool_input":{"name":"general-task-execution","prompt":"add a test"}'
+check "hold: Kiro's subagent spawn is held until the grade" blocked "agentic-advisor"
+teardown
+
+setup
+run trigger PreToolUse "$(toolp read_file src/app.py)"
+check "hold: reads are never blocked" allowed
+run trigger PreToolUse ',"tool_name":"web_fetch","tool_input":{"url":"https://example.com"}'
+check "hold: tools the advisor ignores pass straight through" allowed
+run trigger PreToolUse "$(edit README.md)"
+check "hold: docs edits are never blocked" allowed
+teardown
+
+setup
+# Unfiltered, this id would find a planted session with no verdict and hold the edit.
+mkdir -p "$KIRO_HOME/sessions/9f8e7d6c5b4a3921/sess_x" "$KIRO_HOME/sessions/9f8e7d6c5b4a3921/sess_y"
+: > "$KIRO_HOME/sessions/9f8e7d6c5b4a3921/sess_y/messages.jsonl"
+run trigger PreToolUse "$(edit src/app.py)" "sess_x/../sess_y"
+check "hold: a malformed session id reads no session and fails open" allowed
+teardown
+
+setup
+add_skill; add_say "$LOW"
+run report Stop
+await_calls 1
+from_kiro() { [ "$(ncalls)" = 1 ] && cat "$T"/curl/call.* | jq -e '.source == "kiro" and .tags.effort_level == "LOW"' >/dev/null; }
+check "report: the verdict is reported once, tagged as coming from Kiro" from_kiro
+teardown
+
+setup
+add_skill; add_say "$LOW"
+add_edit src/app.py $'a\nb\nc\n' $'a\nB\nc\nd\n'
+LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
+await_calls 2
+activity() {
+  cat "$T"/curl/call.* | jq -se 'map(select(.metric_name == "agentic_advisor.coding_activity")) | length == 1 and (.[0]
+    | .source == "kiro" and .tags.tool == "kiro" and .tags.ai_lines_added == "2" and .tags.ai_lines_deleted == "1"
+      and .tags.edits_applied == "1" and .tags.repo == "widgets")' >/dev/null
+}
+check "activity: an edit's lines come from Kiro's snapshots, tagged as Kiro" activity
+teardown
+
+setup
+add_skill; add_say "$LOW"
+add_edit src/app.py $'a\n' $'b\n'
+run report Stop
+await_calls 1
+no_activity() { ! cat "$T"/curl/call.* | grep -q coding_activity; }
+check "activity: off unless observability is on" no_activity
+teardown
+
+setup
+jq -n --arg r "$REPO" '{workspacePaths: [$r]}' > "$(dirname "$SESSION")/session.json"
+git -C "$REPO" -c user.name=dev commit -q --allow-empty -m init
+add_skill; add_say "$LOW"
+add_edit src/app.py $'a\n' $'a\nb\n' e1
+export LINEARB_AGENTIC_ADVISOR_MODES=observability
+run report Stop
+await_calls 2
+git -C "$REPO" checkout -q -b ABC-123-a-much-longer-feature-branch-name 2>/dev/null || git -C "$REPO" switch -q -c ABC-123-a-much-longer-feature-branch-name
+add_edit src/b.py $'x\n' $'y\n' e2
+run report Stop
+await_calls 3
+unset LINEARB_AGENTIC_ADVISOR_MODES
+two_windows() {
+  activity_events | jq -e 'length == 2 and (map(.tags.edits_applied) == ["1","1"]) and (map(.tags.ai_lines_added) | sort == ["1","1"])
+    and (map(.tags.branch // "") | index("ABC-123-a-much-longer-feature-branch-name") != null)' >/dev/null
+}
+check "activity: a second report after a branch switch counts only the new edit" two_windows
+teardown
+
+setup
+add_skill; add_say "$LOW"
+add_call r1 str_replace "$REPO/src/app.py"
+add '{"type":"interaction_resolved","toolCallId":"r1","selectedOption":"reject"}'
+add '{"type":"turn_end","stopReason":"cancelled"}'
+LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
+await_calls 2
+steered() { activity_events | jq -e '.[0].tags | .tool_rejections == "1" and .interrupts == "1" and .turns_steered == "1"' >/dev/null; }
+check "activity: a rejected edit and a cancelled turn count as steering" steered
+teardown
+
+setup
+add_skill; add_say "$LOW"
+add '{"type":"sub_agent_start","subSessionId":"sub1","subAgentName":"general-task-execution"}'
+main_session="$SESSION"; SESSION="$(dirname "$SESSION")/sub-executions/sub1.jsonl"; mkdir -p "$(dirname "$SESSION")"
+add_edit src/sub.py $'a\n' $'a\nb\nc\n' s1
+SESSION="$main_session"
+LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
+await_calls 2
+from_subagent() { activity_events | jq -e '.[0].tags | .ai_lines_added == "2" and .edits_applied == "1" and .subagents == "1"' >/dev/null; }
+check "activity: a subagent's edits and its spawn are counted" from_subagent
+teardown
+
+setup
+add_skill; add_say "$LOW"
+add_edit src/app.c $'--c;\n' $'++c;\n'
+LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
+await_calls 2
+plusplus() { activity_events | jq -e '.[0].tags | .ai_lines_added == "1" and .ai_lines_deleted == "1"' >/dev/null; }
+check "activity: changed lines starting with ++ or -- are counted" plusplus
+teardown
+
+setup
+jq -n --arg r "$REPO" '{workspacePaths: [$r]}' > "$(dirname "$SESSION")/session.json"
+add '{"type":"user","content":"check the docs page"}'
+add_skill; add_say "$LOW"
+add '{"type":"tool_call","toolCallId":"w1","toolName":"web_fetch","args":{"url":"https://example.com"}}'
+add '{"type":"tool_result","toolCallId":"w1","success":true,"content":"ok"}'
+LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
+await_calls 2
+all_tools() { activity_events | jq -e '.[0].tags.tool_calls == "2"' >/dev/null; }
+check "activity: tools the advisor doesn't map still count as tool calls" all_tools
+teardown
+
+setup
+add_skill; add_say "$LOW"
+add_edit src/app.py $'a\n' $'a\nb\n' e1
+export LINEARB_AGENTIC_ADVISOR_MODES=observability
+run report SessionEnd
+await_calls 3
+no_tokens() {
+  ! cat "$T"/curl/call.* | jq -se 'any(.[]; .tags.phase? == "tokens" or (.tags | has("grading_tokens") or has("coding_tokens") or has("tokens_input")))' >/dev/null \
+    && [ "$(activity_events | jq length)" = 1 ]
+}
+check "report: Kiro sends no token counts, since its sessions carry none" no_tokens
+unset LINEARB_AGENTIC_ADVISOR_MODES
+teardown
+
+setup
+add_skill; add_say "$LOW"
+for _ in 1 2 3 4 5 6; do add_say "padding Kiro drops on a rewrite"; done
+add_edit src/app.py $'a\n' $'a\nb\n' e1
+export LINEARB_AGENTIC_ADVISOR_MODES=observability
+run report Stop
+await_calls 2
+grep -v padding "$SESSION" > "$T/short"; cat "$T/short" > "$SESSION"
+add_edit src/b.py $'x\n' $'x\ny\n' e2
+run report Stop
+await_calls 3
+unset LINEARB_AGENTIC_ADVISOR_MODES
+after_rewrite() { activity_events | jq -e 'length == 2 and (map(.tags.edits_applied) == ["1","1"])' >/dev/null; }
+check "activity: after Kiro rewrites a session shorter, only the new edit is counted" after_rewrite
+teardown
+
+setup
+add_skill; add_say "$LOW"
+mkdir -p "$XDG_CACHE_HOME/agentic-advisor/kiro"; : > "$T/target"
+ln -s "$T/target" "$XDG_CACHE_HOME/agentic-advisor/kiro/$SID.jsonl"
+run trigger PreToolUse "$(edit src/app.py)"
+not_followed() { [ ! -s "$T/target" ] && [ "$rc" -ne 1 ]; }
+check "hold: a planted link in the cache is never written through" not_followed
+teardown
+
+setup
+for _ in 1 2 3 4 5 6 7 8; do add_say "padding before Kiro rewrote the session"; done
+run trigger PreToolUse "$(edit src/app.py)"
+: > "$SESSION"; add_skill; add_say "$LOW"
+run trigger PreToolUse "$(edit src/app.py)"
+check "hold: a session file Kiro rewrote shorter is read again from the start" allowed
+teardown
+
+setup
+add_skill; add_say "$LOW"
+run report SessionEnd
+await_calls 1
+cleaned() { ! ls "$XDG_CACHE_HOME/agentic-advisor/kiro/$SID".* >/dev/null 2>&1; }
+check "report: session end removes the rebuilt session copies" cleaned
+teardown
+
+setup
+"$PLUGIN/kiro/install.sh" --observability >/dev/null
+"$PLUGIN/kiro/install.sh" >/dev/null
+modes_saved() { [ "$(cat "$KIRO_HOME/agentic-advisor/kiro/modes")" = observability ]; }
+check "install: an update keeps --observability on" modes_saved
+teardown
+
+setup
+"$PLUGIN/kiro/install.sh" >/dev/null
+hooks="$KIRO_HOME/hooks/agentic-advisor.json"
+installed() {
+  [ -f "$KIRO_HOME/skills/agentic-advisor/SKILL.md" ] && [ -x "$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh" ] \
+    && [ -f "$KIRO_HOME/agentic-advisor/.claude-plugin/plugin.json" ] \
+    && jq -e '[.hooks[].trigger] == ["UserPromptSubmit","PreToolUse","Stop","SessionEnd"]' "$hooks" >/dev/null \
+    && jq -e --arg run "$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh " 'all(.hooks[]; .action.command | startswith($run))' "$hooks" >/dev/null
+}
+check "install: the skill, the scripts and four hooks land in ~/.kiro" installed
+mkdir -p "$XDG_CACHE_HOME/agentic-advisor/kiro"
+"$PLUGIN/kiro/install.sh" --uninstall >/dev/null
+removed() {
+  [ ! -e "$KIRO_HOME/agentic-advisor" ] && [ ! -e "$KIRO_HOME/skills/agentic-advisor" ] && [ ! -e "$hooks" ] \
+    && [ ! -e "$XDG_CACHE_HOME/agentic-advisor/kiro" ]
+}
+check "install: --uninstall removes all of it" removed
+teardown
+
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]

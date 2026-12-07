@@ -1,0 +1,264 @@
+"""Kiro CLI (V3) session -> Claude Code transcript, so this plugin's Claude scripts read it unchanged.
+Kiro hooks pass no transcript; its session folder has messages.jsonl plus before/after file snapshots.
+
+Usage: kiro_transcript.py <messages.jsonl> <out.jsonl> [--patches]
+--patches adds each applied edit's line diff (from Kiro's snapshots), which coding activity counts.
+Each run converts only the session lines added since the last one and appends them, so a reader that
+resumes by byte offset (coding_activity.py) never sees earlier records change.
+"""
+
+import difflib
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.parse import unquote, urlsplit
+
+# Kiro tool name -> the Claude one the scripts check; others are dropped.
+TOOLS = {
+    "read_file": "Read",
+    "fs_read": "Read",
+    "grep_search": "Grep",
+    "grep": "Grep",
+    "file_search": "Glob",
+    "glob": "Glob",
+    "list_directory": "Glob",
+    "execute_bash": "Bash",
+    "execute_pwsh": "Bash",
+    "shell": "Bash",
+    "str_replace": "Edit",
+    "fs_append": "Edit",
+    "fs_write": "Write",
+    "write_file": "Write",
+    "invoke_sub_agent": "Agent",
+    "use_subagent": "Agent",
+    "subagent": "Agent",
+    "load_resource": "Skill",
+    "disclose_context": "Skill",
+}
+REJECT = ("reject", "always-reject")
+HOOK_DENIED = "intercepted by PreToolUse hooks"
+
+
+def _input(name, args):
+    if name == "Skill":
+        rid = str(args.get("id") or "")
+        return {"skill": args.get("name") or (rid[len("skill::") :] if rid.startswith("skill::") else rid)}
+    if name == "Bash":
+        return {"command": args.get("command") or ""}
+    if name == "Agent" or name not in TOOLS.values():
+        return {}
+    return {"file_path": args.get("path") or args.get("file_path") or ""}
+
+
+def _snapshot(session_dir, uri, missing=None):
+    """kiro-snapshot-v2://<session>:<id>/?originalPath=<path> -> that file's lines (`missing` if absent)."""
+    if not uri:
+        return None
+    u = urlsplit(uri)
+    snap = u.netloc.rsplit(":", 1)[-1]
+    rel = ""
+    for part in unquote(u.query).split("&"):
+        if part.startswith("originalPath="):
+            rel = unquote(part[len("originalPath=") :])
+    if not snap or not rel or os.path.isabs(rel) or ".." in rel.split("/") or "/" in snap or snap == "..":
+        return None
+    path = os.path.join(session_dir, "snapshots", snap, rel)
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().splitlines()
+    except FileNotFoundError:
+        return missing
+    except OSError:
+        return None
+
+
+def _patch(session_dir, meta, args):
+    """The edit's +/- lines: Kiro's before/after snapshots, else the edit's own old/new text."""
+    cp = (((meta or {}).get("kiro") or {}).get("checkpoint")) or {}
+    before = after = None
+    if cp.get("original") != cp.get("modified"):  # a whole-file write can record one copy for both
+        # No "before" copy: the edit created the file. No "after" copy: fall back to the edit's text.
+        before, after = _snapshot(session_dir, cp.get("original"), []), _snapshot(session_dir, cp.get("modified"))
+    if before is None or after is None:
+        before = str(args.get("oldStr") or "").splitlines()
+        after = str(args.get("newStr") or args.get("text") or args.get("content") or "").splitlines()
+    diff = list(difflib.unified_diff(before, after, lineterm="", n=0))[2:]  # [2:] drops the ---/+++ file headers
+    return [l for l in diff if l[:1] in "+-"]
+
+
+def _branch(cwd):
+    try:
+        out = subprocess.run(["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() != "HEAD" else ""
+
+
+def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False, after=""):
+    """Kiro records -> Claude records. `calls` and `done` carry tool calls across runs (updated in place).
+    `sidechain` marks a subagent's records, as Claude Code does, so they count edits but not turns or time.
+    `after` skips records up to that timestamp (already written before Kiro rewrote the file)."""
+    for raw in lines:
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        p = rec.get("payload") if isinstance(rec, dict) else None
+        if not isinstance(p, dict) or (after and str(rec.get("timestamp") or "") <= after):
+            continue
+        base = {"timestamp": rec.get("timestamp"), "cwd": cwd, "sessionId": session_id}
+        if branch:
+            base["gitBranch"] = branch
+        if sidechain:
+            base["isSidechain"] = True
+        kind = p.get("type")
+        if kind == "user" and isinstance(p.get("content"), str):
+            yield {**base, "type": "user", "message": {"role": "user", "content": p["content"]}}
+        elif kind == "assistant" and p.get("operationType") == "Say":
+            text = {"type": "text", "text": str(p.get("content") or "")}
+            yield {**base, "type": "assistant", "message": {"role": "assistant", "content": [text]}}
+        elif kind == "tool_call":
+            # The reporting copy keeps every tool (coding activity counts them all); the hold needs only mapped ones.
+            tid, name = p.get("toolCallId"), TOOLS.get(p.get("toolName") or "") or (patches and p.get("toolName"))
+            if not name or not tid or tid in calls:
+                continue
+            args = p.get("args") if isinstance(p.get("args"), dict) else {}
+            calls[tid] = [name, args]
+            use = {"type": "tool_use", "id": tid, "name": name, "input": _input(name, args)}
+            yield {**base, "type": "assistant", "message": {"role": "assistant", "content": [use]}}
+        elif kind == "sub_agent_start" and p.get("subSessionId"):
+            # Kiro logs a subagent spawn as this record, not as a tool call.
+            use = {"type": "tool_use", "id": p["subSessionId"], "name": "Agent", "input": {}}
+            yield {**base, "type": "assistant", "message": {"role": "assistant", "content": [use]}}
+        elif kind in ("interaction_resolved", "tool_result"):
+            tid = p.get("toolCallId")
+            if tid not in calls or tid in done:
+                continue
+            if kind == "interaction_resolved":
+                if p.get("selectedOption") not in REJECT:
+                    continue
+                ok, text = False, "User rejected tool use"
+            else:
+                text = p.get("content") if isinstance(p.get("content"), str) else ""
+                ok = bool(p.get("success"))
+                if HOOK_DENIED in text:
+                    text = "hook error: " + text
+            done[tid] = 1
+            result = {"type": "tool_result", "tool_use_id": tid, "content": "" if ok else text, "is_error": not ok}
+            out = {**base, "type": "user", "message": {"role": "user", "content": [result]}}
+            name, args = calls[tid]
+            if ok and patches and name in ("Edit", "Write") and p.get("filePath"):
+                out["toolUseResult"] = {
+                    "filePath": p["filePath"],
+                    "structuredPatch": [{"lines": _patch(session_dir, p.get("_meta"), args)}],
+                }
+            yield out
+        elif kind == "turn_end" and p.get("stopReason") == "cancelled":
+            stop = [{"type": "text", "text": "[Request interrupted by user]"}]
+            yield {**base, "type": "user", "message": {"role": "user", "content": stop}}
+
+
+MAX_CARRIED = 500  # tool calls remembered across runs; one still open after that many is dropped
+LOCK_TRIES = 30  # x 0.1s waiting for a parallel hook converting the same session
+
+
+def _sources(session_dir):
+    """The main session file, then each subagent's (Kiro keeps them in sub-executions/)."""
+    subs = os.path.join(session_dir, "sub-executions")
+    try:
+        names = sorted(f for f in os.listdir(subs) if f.endswith(".jsonl"))
+    except OSError:
+        names = []
+    return ["messages.jsonl"] + [os.path.join("sub-executions", n) for n in names]
+
+
+def _load_state(path, out, session_dir):
+    try:
+        with open(path) as f:
+            st = json.load(f)
+        offsets, last = dict(st["offsets"]), dict(st.get("last") or {})
+        if os.path.getsize(out) >= st["size"]:
+            os.truncate(out, st["size"])  # drop a chunk whose run died before saving its state
+            # Kiro rewrote a file shorter: read it again from the start, skipping what was already written,
+            # so the output stays append-only for the reader that resumes by byte offset.
+            for n, o in offsets.items():
+                if os.path.exists(os.path.join(session_dir, n)) and os.path.getsize(os.path.join(session_dir, n)) < o:
+                    offsets[n] = 0
+            return offsets, dict(st["calls"]), dict(st["done"]), last
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return {}, {}, {}, {}  # no state, or our own output was cut: rebuild from the start
+
+
+def _new_lines(path, offset):
+    """Complete lines from offset on -> (lines, new offset). Kiro may be mid-write on the last one."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(offset)
+            data = f.read()
+    except OSError:
+        return [], offset
+    end = data.rfind(b"\n") + 1
+    return data[:end].decode("utf-8", "replace").split("\n")[:-1], offset + end
+
+
+def main(argv):
+    if len(argv) < 3:
+        return 1
+    src, out, patches = argv[1], argv[2], "--patches" in argv[3:]
+    session_dir = os.path.dirname(src)
+    if not os.path.isfile(src):
+        return 1
+    try:
+        with open(os.path.join(session_dir, "session.json")) as f:
+            info = json.load(f)
+    except (OSError, ValueError):
+        info = {}
+    cwd = ((info.get("workspacePaths") or info.get("rootPaths") or [""])[0]) if isinstance(info, dict) else ""
+    with open(out + ".lock", "a") as lock:
+        for _ in range(LOCK_TRIES):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            return 0  # a parallel hook is converting; its output is current enough
+        offsets, calls, done, last = _load_state(out + ".state", out, session_dir)
+        fresh = not offsets
+        branch = _branch(cwd) if patches and cwd else ""  # coding activity tags the branch and its ticket
+        chunk = []
+        for name in _sources(session_dir):
+            start = offsets.get(name, 0)
+            lines, offsets[name] = _new_lines(os.path.join(session_dir, name), start)
+            records = convert(lines, session_dir, cwd, os.path.basename(session_dir), patches, calls, done,
+                              branch, sidechain=name != "messages.jsonl", after=last.get(name, "") if start == 0 else "")
+            for raw in reversed(lines):  # newest timestamp read from this file, for a later rewrite
+                try:
+                    last[name] = max(last.get(name, ""), str(json.loads(raw).get("timestamp") or ""))
+                    break
+                except (ValueError, AttributeError):
+                    continue
+            chunk.extend(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in records)
+        with open(out, "w" if fresh else "a", encoding="utf-8") as f:
+            f.write("".join(chunk))
+        state = {
+            "offsets": offsets,
+            "size": os.path.getsize(out),
+            "calls": dict(list(calls.items())[-MAX_CARRIED:]),
+            "done": dict(list(done.items())[-MAX_CARRIED:]),
+            "last": last,
+        }
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(out) or ".", prefix=".t.")
+        with os.fdopen(fd, "w") as f:
+            json.dump(state, f)
+        os.replace(tmp, out + ".state")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

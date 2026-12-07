@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.7.0] - 2026-12-07
+
+### Added
+
+- Kiro CLI support (V3 engine): `kiro/install.sh` installs the skill and global Kiro hooks that run the same scripts through an adapter. The adapter rebuilds what the scripts read from the Kiro session file, so the grade-before-edit hold and the effort report work as in Claude Code, reported with `source: kiro`. `install.sh --observability` turns on coding activity for Kiro, with each edit's line counts taken from Kiro's file snapshots.
+
 ## [1.6.0] - 2026-12-07
 
 ### Added

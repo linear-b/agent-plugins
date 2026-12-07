@@ -17,7 +17,7 @@ import uuid
 from collections import Counter, defaultdict
 
 METRIC_NAME = "agentic_advisor.coding_activity"
-SOURCE = "claude-code"
+SOURCE = os.environ.get("AGENTIC_ADVISOR_SOURCE") or "claude-code"  # the Kiro adapter sets "kiro"
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 SUBAGENT_TOOLS = {"Task", "Agent"}
 REJECTED = ("User rejected tool use", "doesn't want to proceed with this tool use")
@@ -317,6 +317,8 @@ def _account_email():
 def _session_tags(session, tokens):
     keys = ("turns", "turns_steered", "interrupts", "tool_rejections", "tool_calls", "subagents", "active_time_s")
     tags = {k: str(session.get(k, 0)) for k in keys}
+    if SOURCE == "kiro":  # Kiro sessions carry no token usage: leave the token tags out rather than report zero
+        return tags
     total = Counter()
     for c in tokens.values():
         total.update(c)
