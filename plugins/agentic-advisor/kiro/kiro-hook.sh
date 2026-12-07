@@ -22,7 +22,7 @@ CTOOL='def ctool: if . == "read_file" or . == "fs_read" then "Read"
   elif . == "execute_bash" or . == "execute_pwsh" or . == "shell" then "Bash"
   elif . == "str_replace" or . == "fs_append" then "Edit"
   elif . == "fs_write" or . == "write_file" then "Write"
-  elif . == "use_subagent" or . == "subagent" then "Agent"
+  elif . == "invoke_sub_agent" or . == "use_subagent" or . == "subagent" then "Agent"
   elif . == "load_resource" or . == "disclose_context" then "Skill"
   else "" end;'
 

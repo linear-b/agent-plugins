@@ -33,6 +33,7 @@ TOOLS = {
     "fs_append": "Edit",
     "fs_write": "Write",
     "write_file": "Write",
+    "invoke_sub_agent": "Agent",
     "use_subagent": "Agent",
     "subagent": "Agent",
     "load_resource": "Skill",
@@ -96,8 +97,9 @@ def _branch(cwd):
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() != "HEAD" else ""
 
 
-def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""):
-    """Kiro records -> Claude records. `calls` and `done` carry tool calls across runs (updated in place)."""
+def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False):
+    """Kiro records -> Claude records. `calls` and `done` carry tool calls across runs (updated in place).
+    `sidechain` marks a subagent's records, as Claude Code does, so they count edits but not turns or time."""
     for raw in lines:
         try:
             rec = json.loads(raw)
@@ -109,6 +111,8 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
         base = {"timestamp": rec.get("timestamp"), "cwd": cwd, "sessionId": session_id}
         if branch:
             base["gitBranch"] = branch
+        if sidechain:
+            base["isSidechain"] = True
         kind = p.get("type")
         if kind == "user" and isinstance(p.get("content"), str):
             yield {**base, "type": "user", "message": {"role": "user", "content": p["content"]}}
@@ -122,6 +126,10 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
             args = p.get("args") if isinstance(p.get("args"), dict) else {}
             calls[tid] = [name, args]
             use = {"type": "tool_use", "id": tid, "name": name, "input": _input(name, args)}
+            yield {**base, "type": "assistant", "message": {"role": "assistant", "content": [use]}}
+        elif kind == "sub_agent_start" and p.get("subSessionId"):
+            # Kiro logs a subagent spawn as this record, not as a tool call.
+            use = {"type": "tool_use", "id": p["subSessionId"], "name": "Agent", "input": {}}
             yield {**base, "type": "assistant", "message": {"role": "assistant", "content": [use]}}
         elif kind in ("interaction_resolved", "tool_result"):
             tid = p.get("toolCallId")
@@ -155,16 +163,41 @@ MAX_CARRIED = 500  # tool calls remembered across runs; one still open after tha
 LOCK_TRIES = 30  # x 0.1s waiting for a parallel hook converting the same session
 
 
-def _load_state(path, out, src):
+def _sources(session_dir):
+    """The main session file, then each subagent's (Kiro keeps them in sub-executions/)."""
+    subs = os.path.join(session_dir, "sub-executions")
+    try:
+        names = sorted(f for f in os.listdir(subs) if f.endswith(".jsonl"))
+    except OSError:
+        names = []
+    return ["messages.jsonl"] + [os.path.join("sub-executions", n) for n in names]
+
+
+def _load_state(path, out, session_dir):
     try:
         with open(path) as f:
             st = json.load(f)
-        if os.path.getsize(out) >= st["size"] and os.path.getsize(src) >= st["offset"]:
+        offsets = dict(st["offsets"])
+        shrank = any(os.path.getsize(os.path.join(session_dir, n)) < o for n, o in offsets.items()
+                     if os.path.exists(os.path.join(session_dir, n)))
+        if os.path.getsize(out) >= st["size"] and not shrank:
             os.truncate(out, st["size"])  # drop a chunk whose run died before saving its state
-            return st["offset"], dict(st["calls"]), dict(st["done"])
+            return offsets, dict(st["calls"]), dict(st["done"])
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    return 0, {}, {}  # no state, or a file shrank under us: rebuild from the start
+    return {}, {}, {}  # no state, or a file shrank under us: rebuild from the start
+
+
+def _new_lines(path, offset):
+    """Complete lines from offset on -> (lines, new offset). Kiro may be mid-write on the last one."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(offset)
+            data = f.read()
+    except OSError:
+        return [], offset
+    end = data.rfind(b"\n") + 1
+    return data[:end].decode("utf-8", "replace").split("\n")[:-1], offset + end
 
 
 def main(argv):
@@ -172,6 +205,8 @@ def main(argv):
         return 1
     src, out, patches = argv[1], argv[2], "--patches" in argv[3:]
     session_dir = os.path.dirname(src)
+    if not os.path.isfile(src):
+        return 1
     try:
         with open(os.path.join(session_dir, "session.json")) as f:
             info = json.load(f)
@@ -187,23 +222,19 @@ def main(argv):
                 time.sleep(0.1)
         else:
             return 0  # a parallel hook is converting; its output is current enough
-        offset, calls, done = _load_state(out + ".state", out, src)
-        try:
-            with open(src, "rb") as f:
-                f.seek(offset)
-                data = f.read()
-        except OSError:
-            return 1
-        # Complete lines only: Kiro may be mid-write on the last one.
-        end = data.rfind(b"\n") + 1
-        lines = data[:end].decode("utf-8", "replace").split("\n")[:-1]
+        offsets, calls, done = _load_state(out + ".state", out, session_dir)
+        fresh = not offsets
         branch = _branch(cwd) if patches and cwd else ""  # coding activity tags the branch and its ticket
-        records = convert(lines, session_dir, cwd, os.path.basename(session_dir), patches, calls, done, branch)
-        chunk = "".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in records)
-        with open(out, "w" if offset == 0 else "a", encoding="utf-8") as f:
-            f.write(chunk)
+        chunk = []
+        for name in _sources(session_dir):
+            lines, offsets[name] = _new_lines(os.path.join(session_dir, name), offsets.get(name, 0))
+            records = convert(lines, session_dir, cwd, os.path.basename(session_dir), patches, calls, done,
+                              branch, sidechain=name != "messages.jsonl")
+            chunk.extend(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in records)
+        with open(out, "w" if fresh else "a", encoding="utf-8") as f:
+            f.write("".join(chunk))
         state = {
-            "offset": offset + end,
+            "offsets": offsets,
             "size": os.path.getsize(out),
             "calls": dict(list(calls.items())[-MAX_CARRIED:]),
             "done": dict(list(done.items())[-MAX_CARRIED:]),

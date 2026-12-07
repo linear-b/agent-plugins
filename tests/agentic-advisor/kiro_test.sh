@@ -114,6 +114,11 @@ check "hold: a medium grade asks for the stage 2 line first" blocked "Stage 2"
 teardown
 
 setup
+run trigger PreToolUse ',"tool_name":"invoke_sub_agent","tool_input":{"name":"general-task-execution","prompt":"add a test"}'
+check "hold: Kiro's subagent spawn is held until the grade" blocked "agentic-advisor"
+teardown
+
+setup
 run trigger PreToolUse "$(toolp read_file src/app.py)"
 check "hold: reads are never blocked" allowed
 run trigger PreToolUse ',"tool_name":"web_fetch","tool_input":{"url":"https://example.com"}'
