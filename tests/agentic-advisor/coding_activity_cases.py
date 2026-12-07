@@ -132,6 +132,24 @@ def test_commits_and_created_prs():
     assert counts(records) == {A: {"commits": 1, "prs": 1}, B: {"commits": 1}}
 
 
+def test_git_commands_inside_a_heredoc_are_text_not_commands():
+    diff = {"files": [{"filePath": f"{A}/README.md", "hunks": patch("+a", "+b")}]}
+    command = "cat > README.md <<'EOF'\ngit checkout feature\ngit commit -m example\nEOF"
+    records = [tool_use("b1", "Bash", command=command), tool_result("b1", {"bashEditDiff": diff})]
+
+    assert counts(records)[A] == {"shell_lines_added": 2, "shell_lines_deleted": 0}
+
+
+def test_a_subagent_in_another_repo_does_not_move_the_session():
+    records = [
+        {"type": "user", "cwd": A, "gitBranch": "main-branch", "message": {"content": "go"}},
+        {"type": "user", "cwd": B, "gitBranch": "sub-branch", "isSidechain": True, "message": {"content": "x"}},
+    ]
+    *_, session_repo, branch = ca.collect(records, fake_root)
+
+    assert (session_repo, branch) == (A, "main-branch")
+
+
 def test_tokens_dedup_by_message_and_session_counts():
     usage = {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100}
     msg = {"id": "m1", "model": "claude-x", "usage": usage, "content": []}

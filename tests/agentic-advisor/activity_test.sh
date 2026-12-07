@@ -35,7 +35,7 @@ STUB
   TRANSCRIPT="$T/transcript.jsonl"
   printf '{"type":"user","cwd":"%s","toolUseResult":{"type":"create","filePath":"%s/a.py","content":"x\\ny\\n","structuredPatch":[]},"message":{"content":[{"type":"tool_result","tool_use_id":"w1","content":"ok"}]}}\n' "$REPO" "$REPO" > "$TRANSCRIPT"
   export LINEARB_API_TOKEN="test-token" LINEARB_AGENTIC_ADVISOR_MODES="observability"
-  unset LINEARB_TELEMETRY LINEARB_AGENTIC_ADVISOR_ENABLED CLAUDE_PLUGIN_ROOT
+  unset LINEARB_TELEMETRY LINEARB_AGENTIC_ADVISOR_ENABLED LINEARB_DEBUG CLAUDE_PLUGIN_ROOT
 }
 teardown() { rm -rf "$T"; }
 
@@ -64,6 +64,15 @@ teardown
 
 setup; export LINEARB_AGENTIC_ADVISOR_MODES="effort, ALL"; run SessionEnd; await_calls 1
 check "activity: 'all' in a list turns it on" one_activity
+teardown
+
+setup; mkdir -p "$XDG_CACHE_HOME" "$T/elsewhere"; ln -s "$T/elsewhere" "$XDG_CACHE_HOME/agentic-advisor"; run Stop; settle
+check "activity: a symlinked state folder is refused" no_calls
+teardown
+
+setup; export LINEARB_DEBUG=0; mkdir -p "$XDG_CACHE_HOME/agentic-advisor"; chmod 777 "$XDG_CACHE_HOME/agentic-advisor"; run Stop; await_calls 1
+private_dir() { one_activity && [ -n "$(find "$XDG_CACHE_HOME/agentic-advisor" -maxdepth 0 -perm 700)" ]; }
+check "activity: an open state folder is made private before use" private_dir
 teardown
 
 setup; export LINEARB_TELEMETRY=0; run Stop; settle

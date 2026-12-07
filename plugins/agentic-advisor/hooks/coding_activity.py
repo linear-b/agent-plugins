@@ -31,6 +31,12 @@ GIT_TREE_OP = re.compile(
 # Claude Code tags a commit from git's output, so a quiet `git commit -q` needs this fallback.
 GIT_COMMIT = re.compile(_GIT + r"commit\b(?![^;&|\n]*--dry-run)", re.M)
 COMMAND_DIR = re.compile(r"^\s*cd\s+(\S+)\s*&&|\bgit\s+-C\s+(\S+)")
+HEREDOC = re.compile(r"(<<-?\s*(['\"]?)(\w+)\2[^\n]*\n).*?\n[ \t]*\3[ \t]*(?=\n|$)", re.S)
+
+
+def _shell_code(command):
+    """The command without heredoc bodies, which are text being written, not commands that run."""
+    return HEREDOC.sub(r"\1", command)
 
 
 def _command_dir(command, cwd):
@@ -149,13 +155,15 @@ def collect(records, repo_root, calls=None):
     session = Counter()
     usage_by_msg = {}  # message id -> (model, usage); a streamed message repeats its usage, keep the last
     calls = {} if calls is None else calls
-    last_ts, cwd, branch = None, "", ""
+    last_ts, cwd, main_cwd, branch = None, "", "", ""
 
     for r in records:
         if not isinstance(r, dict):
             continue
-        cwd = r.get("cwd") or cwd
-        branch = r.get("gitBranch") or branch
+        cwd = r.get("cwd") or cwd  # per record, to resolve that record's relative paths
+        if not r.get("isSidechain"):  # a subagent may work in another worktree and branch
+            main_cwd = r.get("cwd") or main_cwd
+            branch = r.get("gitBranch") or branch
         ts = r.get("timestamp")
         # Subagents run inside the main session's time, so only main-session records count toward it.
         if isinstance(ts, str) and not r.get("isSidechain"):
@@ -181,7 +189,7 @@ def collect(records, repo_root, calls=None):
                 if name in SUBAGENT_TOOLS:
                     session["subagents"] += 1
                 elif name == "Bash":
-                    command = str(inp.get("command") or "")
+                    command = _shell_code(str(inp.get("command") or ""))
                     calls[x.get("id")] = {
                         "dir": _command_dir(command, cwd),
                         "tree": bool(GIT_TREE_OP.search(command)),
@@ -254,7 +262,7 @@ def collect(records, repo_root, calls=None):
         for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
             if isinstance(u.get(k), int):
                 tokens[model or "unknown"][k] += u[k]
-    session_repo = repo_root(cwd, cwd) if cwd else ""
+    session_repo = repo_root(main_cwd, main_cwd) if main_cwd else ""
     return repos, session, tokens, session_repo, branch
 
 

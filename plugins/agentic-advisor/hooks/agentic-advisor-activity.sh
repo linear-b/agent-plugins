@@ -33,7 +33,10 @@ API_URL="${LINEARB_API_URL:-https://public-api.linearb.io}"
 REPORT_URL="${API_URL%/}/api/v1/report/metric"
 marker_dir="${XDG_CACHE_HOME:-${HOME:-}/.cache}/agentic-advisor"
 (umask 077; mkdir -p "$marker_dir") 2>/dev/null || true
-if ! { [ -d "$marker_dir" ] && [ -O "$marker_dir" ] && [ -w "$marker_dir" ]; }; then dbg "$event: activity: skip: state dir not private/writable"; exit 0; fi
+# Private before use, as in log.sh: an owned real folder made 0700, so no one else can swap files in it.
+if [ -L "$marker_dir" ] || [ ! -d "$marker_dir" ] || [ ! -O "$marker_dir" ] || ! chmod 700 "$marker_dir" 2>/dev/null; then
+  dbg "$event: activity: skip: state dir not private"; exit 0
+fi
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
 plugin_version="$(jq -r '.version // empty' "$here/../.claude-plugin/plugin.json" 2>/dev/null || true)"
