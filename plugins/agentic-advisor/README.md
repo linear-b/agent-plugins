@@ -20,8 +20,8 @@ Then add `LINEARB_API_TOKEN` to `~/.claude/settings.json` under `env` (see [Setu
 Kiro has no plugin marketplace that carries hooks, so a script installs the skill and its hooks into `~/.kiro`:
 
 ```
-d="$(mktemp -d)" && curl -fsSL https://github.com/linear-b/agent-plugins/archive/refs/tags/agentic-advisor--v1.8.0.tar.gz \
-  | tar xz -C "$d" --strip-components=1 && bash "$d/plugins/agentic-advisor/kiro/install.sh" --token; rm -rf "$d"
+git clone --depth 1 https://github.com/linear-b/agent-plugins.git
+agent-plugins/plugins/agentic-advisor/kiro/install.sh --token
 ```
 
 `--token` saves your LinearB API token for Kiro: it takes `LINEARB_API_TOKEN` from the environment, or asks for it. Without it, export `LINEARB_API_TOKEN` in the shell you start Kiro from. Then start Kiro with the V3 engine (`kiro-cli --v3`); the hooks are V3 only. Run the script again to update (the token and mode are kept), or with `--uninstall` to remove it. Add `--observability` to also report coding activity: Kiro doesn't read Claude Code's managed settings, so the installer saves the mode instead (`LINEARB_AGENTIC_ADVISOR_MODES` in the shell still wins).
