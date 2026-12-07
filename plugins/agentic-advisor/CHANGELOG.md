@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.8.0] - 2026-12-07
+
+### Added
+
+- Kiro: `install.sh --token` saves the LinearB API token for Kiro, taken from `LINEARB_API_TOKEN` or typed at a hidden prompt, never from the command line. The hooks and the skill read it when the shell has no `LINEARB_API_TOKEN`, so a device-management tool can install it for every developer with one command. Flags now combine (`--observability --token`), and an update keeps the saved token.
+
 ## [1.7.0] - 2026-12-07
 
 ### Added

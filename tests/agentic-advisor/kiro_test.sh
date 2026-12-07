@@ -311,5 +311,40 @@ removed() {
 check "install: --uninstall removes all of it" removed
 teardown
 
+setup
+LINEARB_API_TOKEN=saved-token "$PLUGIN/kiro/install.sh" --observability --token >/dev/null
+"$PLUGIN/kiro/install.sh" >/dev/null
+tok="$KIRO_HOME/agentic-advisor/kiro/token"
+token_saved() {
+  [ "$(cat "$tok")" = saved-token ] && [ "$(ls -l "$tok" | cut -c1-10)" = "-rw-------" ] \
+    && [ "$(cat "$KIRO_HOME/agentic-advisor/kiro/modes")" = observability ]
+}
+check "install: --token saves the token privately, and an update keeps it" token_saved
+teardown
+
+setup
+unknown_flag() { ! "$PLUGIN/kiro/install.sh" --tokn >/dev/null 2>&1 && [ ! -e "$KIRO_HOME/agentic-advisor" ]; }
+check "install: an unknown option installs nothing" unknown_flag
+teardown
+
+setup
+LINEARB_API_TOKEN=saved-token "$PLUGIN/kiro/install.sh" --token >/dev/null
+unset LINEARB_API_TOKEN
+ADAPTER_SAVED="$ADAPTER"; ADAPTER="$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh"
+add_skill; add_say "$LOW"
+run report Stop
+await_calls 1
+ADAPTER="$ADAPTER_SAVED"
+saved_token_used() { [ "$(ncalls)" = 1 ]; }
+check "report: with no token in the shell, the one install.sh saved is used" saved_token_used
+teardown
+
+setup
+mkdir -p "$KIRO_HOME/agentic-advisor/kiro"; printf 'saved-token\n' > "$KIRO_HOME/agentic-advisor/kiro/token"
+line="$(grep -F 'agentic-advisor/kiro/token' "$PLUGIN/skills/agentic-advisor/SKILL.md")"
+skill_reads_token() { [ "$(unset LINEARB_API_TOKEN; eval "$line"; printf '%s' "$LINEARB_API_TOKEN")" = saved-token ]; }
+check "skill: its setup lines pick up the token install.sh saved" skill_reads_token
+teardown
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
