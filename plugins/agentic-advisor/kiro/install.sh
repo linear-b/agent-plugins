@@ -21,7 +21,7 @@ for arg in "$@"; do
     --observability) observability=1 ;;
     --token) save_token=1 ;;
     --uninstall) uninstall=1 ;;
-    *) echo "Unknown option: $arg (use --observability, --token or --uninstall)" >&2; exit 1 ;;
+    *) echo "Unknown option: ${arg%%=*} (use --observability, --token or --uninstall)" >&2; exit 1 ;;   # never echo a value
   esac
 done
 
@@ -82,7 +82,7 @@ mv "$hooks.new" "$hooks"
 version="$(jq -r '.version // "?"' "$dest/.claude-plugin/plugin.json")"
 echo "Installed Agentic Advisor $version for Kiro CLI in $kiro."
 [ -f "$dest/kiro/modes" ] && echo "Coding observability is on."
-[ -f "$dest/kiro/token" ] && echo "LinearB API token saved."
+[ -n "$token" ] && echo "LinearB API token saved."
 [ -f "$dest/kiro/token" ] || [ -n "${LINEARB_API_TOKEN:-}" ] \
   || echo "Next: run it again with --token, or export LINEARB_API_TOKEN in the shell you start kiro-cli from."
 echo "Start Kiro with the V3 engine (kiro-cli --v3) so the hooks load."

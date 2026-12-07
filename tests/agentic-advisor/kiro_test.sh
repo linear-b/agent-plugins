@@ -320,11 +320,15 @@ token_saved() {
     && [ "$(cat "$KIRO_HOME/agentic-advisor/kiro/modes")" = observability ]
 }
 check "install: --token saves the token privately, and an update keeps it" token_saved
+"$PLUGIN/kiro/install.sh" --uninstall >/dev/null
+check "install: --uninstall removes the saved token" test ! -e "$tok"
 teardown
 
 setup
-unknown_flag() { ! "$PLUGIN/kiro/install.sh" --tokn >/dev/null 2>&1 && [ ! -e "$KIRO_HOME/agentic-advisor" ]; }
-check "install: an unknown option installs nothing" unknown_flag
+unknown_flag() {
+  ! "$PLUGIN/kiro/install.sh" --token=secret-value >/dev/null 2>"$T/err" && [ ! -e "$KIRO_HOME/agentic-advisor" ] && ! grep -q secret-value "$T/err"
+}
+check "install: an unknown option installs nothing and never echoes a value" unknown_flag
 teardown
 
 setup
