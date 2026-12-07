@@ -21,7 +21,9 @@ for arg in "$@"; do
     --observability) observability=1 ;;
     --token) save_token=1 ;;
     --uninstall) uninstall=1 ;;
-    *) echo "Unknown option: ${arg%%=*} (use --observability, --token or --uninstall)" >&2; exit 1 ;;   # never echo a value
+    *) # Name only a plain --flag: anything else may be a token typed after --token.
+       case "$arg" in --[a-z]*) case "$arg" in *[!a-z-]*) arg="" ;; esac ;; *) arg="" ;; esac
+       echo "Unknown option${arg:+: $arg} (use --observability, --token or --uninstall)" >&2; exit 1 ;;
   esac
 done
 
@@ -64,8 +66,11 @@ mv "$dest.new" "$dest"
 
 rm -rf "$skill"
 cp -R "$dest/skills/agentic-advisor" "$skill"
-# Kiro's copy of the skill also reads the token --token saved; Claude Code's copy doesn't.
-awk -v f="$dest/kiro/token" '{ print } /^AUTH=\(-H @- / && !done {
+# Kiro's copy of the skill also reads the token --token saved, and points there when there's none;
+# Claude Code's copy doesn't.
+awk -v f="$dest/kiro/token" '{
+  sub(/add `LINEARB_API_TOKEN` to `~\/\.claude\/settings\.json` under `env` and restart Claude Code/, "run the plugin'"'"'s `kiro/install.sh --token` again")
+  print } /^AUTH=\(-H @- / && !done {
   print "[ -n \"${LINEARB_API_TOKEN:-}\" ] || LINEARB_API_TOKEN=\"$(cat \"" f "\" 2>/dev/null)\"   # saved by install.sh --token; never print it"
   done = 1 }' "$dest/skills/agentic-advisor/SKILL.md" > "$skill/SKILL.md"
 

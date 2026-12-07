@@ -33,6 +33,9 @@ while [ \$# -gt 0 ]; do
 done
 STUB
   chmod +x "$T/bin/curl"
+  # Signed out of Kiro unless a test says otherwise, so the real kiro-cli never runs.
+  printf '#!/usr/bin/env bash\necho x >> "%s/whoami"\necho "{\\"account\\":null}"\n' "$T" > "$T/bin/kiro-cli"
+  chmod +x "$T/bin/kiro-cli"
   export PATH="$T/bin:$PATH"
   export LINEARB_API_TOKEN="test-token"
   unset LINEARB_TELEMETRY LINEARB_AGENTIC_ADVISOR_ENABLED LINEARB_BASELINE_HOLDOUT_PCT AGENTIC_ADVISOR_SOURCE
@@ -312,8 +315,10 @@ check "install: --uninstall removes all of it" removed
 teardown
 
 setup
-LINEARB_API_TOKEN=saved-token "$PLUGIN/kiro/install.sh" --observability --token >/dev/null
-"$PLUGIN/kiro/install.sh" >/dev/null
+first="$(LINEARB_API_TOKEN=saved-token "$PLUGIN/kiro/install.sh" --observability --token)"
+again="$("$PLUGIN/kiro/install.sh")"
+saved_message() { grep -q 'token saved' <<<"$first" && ! grep -q 'token saved' <<<"$again"; }
+check "install: says the token was saved only when --token saved it" saved_message
 tok="$KIRO_HOME/agentic-advisor/kiro/token"
 token_saved() {
   [ "$(cat "$tok")" = saved-token ] && [ -n "$(find "$tok" -perm 600)" ] \
@@ -326,7 +331,8 @@ teardown
 
 setup
 unknown_flag() {
-  ! "$PLUGIN/kiro/install.sh" --token=secret-value >/dev/null 2>"$T/err" && [ ! -e "$KIRO_HOME/agentic-advisor" ] && ! grep -q secret-value "$T/err"
+  ! "$PLUGIN/kiro/install.sh" --token=secret-value >/dev/null 2>"$T/err" && [ ! -e "$KIRO_HOME/agentic-advisor" ] && ! grep -q secret-value "$T/err" \
+    && ! "$PLUGIN/kiro/install.sh" --token secret-value >/dev/null 2>"$T/err" && ! grep -q secret-value "$T/err"
 }
 check "install: an unknown option installs nothing and never echoes a value" unknown_flag
 teardown
@@ -359,11 +365,14 @@ setup
 LINEARB_API_TOKEN=saved-token "$PLUGIN/kiro/install.sh" --token >/dev/null
 setup_lines() { sed -n '/^LB=/,/^set -o pipefail/p' "$1"; }
 skill_token() { (unset LINEARB_API_TOKEN; [ -n "${1:-}" ] && export LINEARB_API_TOKEN="$1"; eval "$(setup_lines "$KIRO_HOME/skills/agentic-advisor/SKILL.md")"; printf '%s' "${LINEARB_API_TOKEN:-}"); }
+# shellcheck disable=SC2016  # the backticks are the skill's markdown, matched literally
 skill_reads_token() {
   [ "$(skill_token)" = saved-token ] && [ "$(skill_token env-token)" = env-token ] \
-    && ! grep -q 'agentic-advisor/kiro/token' "$PLUGIN/skills/agentic-advisor/SKILL.md"
+    && ! grep -q 'agentic-advisor/kiro/token' "$PLUGIN/skills/agentic-advisor/SKILL.md" \
+    && grep -q 'kiro/install.sh --token` again' "$KIRO_HOME/skills/agentic-advisor/SKILL.md" \
+    && ! grep -q 'claude/settings.json` under `env`' "$KIRO_HOME/skills/agentic-advisor/SKILL.md"
 }
-check "skill: only Kiro's copy picks up the saved token, and an exported one still wins" skill_reads_token
+check "skill: only Kiro's copy picks up the saved token and points Kiro users to --token" skill_reads_token
 teardown
 
 setup
@@ -388,6 +397,21 @@ kiro_identity() {
     && [ "$(wc -l < "$T/whoami" | tr -d ' ')" = 1 ]
 }
 check "report: the signed-in Kiro account comes before git's email, asked once per session" kiro_identity
+teardown
+
+setup
+add_skill; add_say "$LOW"
+add_edit src/app.py $'a\n' $'a\nb\n' e1
+export LINEARB_AGENTIC_ADVISOR_MODES=observability
+run report Stop
+await_calls 2
+run report Stop
+unset LINEARB_AGENTIC_ADVISOR_MODES
+git_fallback() {
+  cat "$T"/curl/call.* | jq -se 'all(.[]; .entity.contributor_email == "dev@example.com" and .tags.identity_source == "git")' >/dev/null \
+    && [ "$(wc -l < "$T/whoami" | tr -d ' ')" = 1 ]
+}
+check "report: signed out of Kiro, git's email is used and Kiro is asked only once" git_fallback
 teardown
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

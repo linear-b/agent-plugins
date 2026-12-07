@@ -69,13 +69,14 @@ if [ "$1" = "report" ]; then
   # Likewise the token from install.sh --token; one exported in the shell still wins.
   [ -n "${LINEARB_API_TOKEN:-}" ] || LINEARB_API_TOKEN="$(cat "$here/token" 2>/dev/null)"
   # The signed-in Kiro account (IAM Identity Center or Builder ID): the reports' email, ahead of git's.
-  # kiro-cli takes ~1s, so it's asked once per session.
+  # kiro-cli takes ~1s, so it's asked once per session (a miss is remembered too), and only if a report can go out.
   email=""; ef="$dir/$sid.email"
-  if [ -n "$out" ] && safe_file "$ef"; then
-    email="$(cat "$ef" 2>/dev/null)"
-    if [ -z "$email" ] && command -v kiro-cli >/dev/null 2>&1; then
+  if [ -n "$out" ] && [ -n "$LINEARB_API_TOKEN" ] && safe_file "$ef"; then
+    if [ -e "$ef" ]; then email="$(cat "$ef" 2>/dev/null)"
+    elif command -v kiro-cli >/dev/null 2>&1; then
       email="$(kiro-cli whoami --format json 2>/dev/null | head -1 | jq -r '.email // empty' 2>/dev/null)"
-      case "$email" in *@*) (umask 077; printf '%s' "$email" > "$ef") ;; *) email="" ;; esac
+      case "$email" in *@*) ;; *) email="" ;; esac
+      (umask 077; printf '%s' "$email" > "$ef")
     fi
   fi
   export LINEARB_AGENTIC_ADVISOR_MODES LINEARB_API_TOKEN AGENTIC_ADVISOR_SOURCE=kiro AGENTIC_ADVISOR_ACCOUNT_EMAIL="$email"
