@@ -66,13 +66,20 @@ mv "$dest.new" "$dest"
 
 rm -rf "$skill"
 cp -R "$dest/skills/agentic-advisor" "$skill"
-# Kiro's copy of the skill also reads the token --token saved, and points there when there's none;
-# Claude Code's copy doesn't.
-awk -v f="$dest/kiro/token" '{
-  sub(/add `LINEARB_API_TOKEN` to `~\/\.claude\/settings\.json` under `env` and restart Claude Code/, "run the plugin'"'"'s `kiro/install.sh --token` again")
-  print } /^AUTH=\(-H @- / && !done {
-  print "[ -n \"${LINEARB_API_TOKEN:-}\" ] || LINEARB_API_TOKEN=\"$(cat \"" f "\" 2>/dev/null)\"   # saved by install.sh --token; never print it"
-  done = 1 }' "$dest/skills/agentic-advisor/SKILL.md" > "$skill/SKILL.md"
+# Kiro's copy of the skill calls the API through lb-api.sh, which adds the token itself: Kiro refuses
+# a command that reads the saved token file. Claude Code's copy is unchanged.
+LBAPI_PATH="$(printf '%q' "$dest/kiro/lb-api.sh")" awk '
+  function rep(s, a, b,   i) { while ((i = index(s, a)) > 0) s = substr(s, 1, i - 1) b substr(s, i + length(a)); return s }
+  {
+    sub(/add `LINEARB_API_TOKEN` to `~\/\.claude\/settings\.json` under `env` and restart Claude Code/, "run the plugin'"'"'s `kiro/install.sh --token` again")
+    $0 = rep($0, "if `LINEARB_API_TOKEN` is empty", "if `\"$LBAPI\" --check` prints `token=unset`")
+    $0 = rep($0, " \"${AUTH[@]}\" <<<\"x-api-key: ${LINEARB_API_TOKEN}\"", "")
+    $0 = rep($0, "curl -fsS ", "\"$LBAPI\" ")
+    $0 = rep($0, "The token is fed to `curl` on stdin (`-H @-` plus `<<<\"x-api-key: …\"` on each call), never as an argument, so it can'"'"'t show up in process listings:", "Every call goes through `\"$LBAPI\"`, which adds the token itself: never read the token or its file.")
+    print
+  }
+  /^AUTH=\(-H @- / && !done { print "LBAPI=" ENVIRON["LBAPI_PATH"] "   # adds the token (env, else install.sh --token) itself; never read the token file"; done = 1 }
+' "$dest/skills/agentic-advisor/SKILL.md" > "$skill/SKILL.md"
 
 # Global hooks (V3). PreToolUse matches every tool: the adapter drops the ones that don't matter.
 run="$(printf '%q' "$dest/kiro/kiro-hook.sh")"   # Kiro runs the command through a shell

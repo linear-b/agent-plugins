@@ -20,11 +20,11 @@ Then add `LINEARB_API_TOKEN` to `~/.claude/settings.json` under `env` (see [Setu
 Kiro has no plugin marketplace that carries hooks, so a script installs the skill and its hooks into `~/.kiro`:
 
 ```
-git clone --depth 1 https://github.com/linear-b/agent-plugins.git
-agent-plugins/plugins/agentic-advisor/kiro/install.sh --token
+(d="$(mktemp -d)" && trap 'rm -rf "$d"' EXIT && git clone -q --depth 1 https://github.com/linear-b/agent-plugins.git "$d" \
+  && "$d/plugins/agentic-advisor/kiro/install.sh" --token)
 ```
 
-`--token` saves your LinearB API token for Kiro: it takes `LINEARB_API_TOKEN` from the environment, or asks for it. Without it, export `LINEARB_API_TOKEN` in the shell you start Kiro from. Then start Kiro with the V3 engine (`kiro-cli --v3`); the hooks are V3 only. Run the script again to update (the token and mode are kept), or with `--uninstall` to remove it. Add `--observability` to also report coding activity: Kiro doesn't read Claude Code's managed settings, so the installer saves the mode instead (`LINEARB_AGENTIC_ADVISOR_MODES` in the shell still wins).
+`--token` saves your LinearB API token for Kiro: it takes `LINEARB_API_TOKEN` from the environment, or asks for it. Without it, export `LINEARB_API_TOKEN` in the shell you start Kiro from. The command clones the latest release into a temporary folder, installs from it and removes it, so running it again updates. Then start Kiro with the V3 engine (`kiro-cli --v3`); the hooks are V3 only. Run it again to update (the token and mode are kept), or with `--uninstall` to remove it. Add `--observability` to also report coding activity: Kiro doesn't read Claude Code's managed settings, so the installer saves the mode instead (`LINEARB_AGENTIC_ADVISOR_MODES` in the shell still wins).
 
 To roll it out to everyone, have your device-management tool (Jamf, Kandji, Intune) run the same command as each developer, with `LINEARB_API_TOKEN` set and `--observability --token`. Kiro's own Enterprise Management can distribute skills but not hooks or environment variables, so it can't install this on its own.
 
