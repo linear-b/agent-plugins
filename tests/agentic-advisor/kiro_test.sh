@@ -162,7 +162,7 @@ teardown
 
 setup
 jq -n --arg r "$REPO" '{workspacePaths: [$r]}' > "$(dirname "$SESSION")/session.json"
-git -C "$REPO" commit -q --allow-empty -m init
+git -C "$REPO" -c user.name=dev commit -q --allow-empty -m init
 add_skill; add_say "$LOW"
 add_edit src/app.py $'a\n' $'a\nb\n' e1
 export LINEARB_AGENTIC_ADVISOR_MODES=observability
