@@ -90,6 +90,7 @@ Add `"LINEARB_AGENTIC_ADVISOR_MODES": "observability"` (or `"all"`) to the same 
 | `files_touched`, `file_types` | number of files, and a count of files per extension such as `py:3,ts:1` |
 | `commits`, `prs` | commits and pull requests the agent created |
 | `turns`, `tool_calls`, `subagents`, `active_time_s` | session activity (idle gaps over 5 minutes don't count) |
+| `turns_steered`, `interrupts`, `tool_rejections`, `session_id` | steering: prompts you stopped (Esc) or tool calls you turned down; `turns_steered` counts each task once |
 | `tokens_input`, `tokens_output`, `tokens_cache_read`, `tokens_cache_creation`, `model`, `model_breakdown` | token use per model |
 | `branch`, `ticket`, `effort`, `plugin_version`, `identity_source`, `event_uuid` | context, as on the effort events |
 

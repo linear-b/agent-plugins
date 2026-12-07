@@ -147,7 +147,7 @@ def test_a_subagent_in_another_repo_does_not_move_the_session():
         {"type": "user", "cwd": A, "gitBranch": "main-branch", "message": {"content": "go"}},
         {"type": "user", "cwd": B, "gitBranch": "sub-branch", "isSidechain": True, "message": {"content": "x"}},
     ]
-    *_, session_repo, branch = ca.collect(records, fake_root)
+    *_, session_repo, branch, _ = ca.collect(records, fake_root)
 
     assert (session_repo, branch) == (A, "main-branch")
 
@@ -163,7 +163,7 @@ def test_tokens_dedup_by_message_and_session_counts():
         {"type": "assistant", "timestamp": "2026-12-07T10:20:00Z", "message": msg},  # streamed repeat, idle gap
         tool_use("t1", "Task", prompt="explore"),
     ]
-    _, session, tokens, session_repo, _ = ca.collect(records, fake_root)
+    _, session, tokens, session_repo, *_ = ca.collect(records, fake_root)
 
     assert session_repo == A
     assert (session["turns"], session["tool_calls"], session["subagents"], session["active_time_s"]) == (1, 1, 1, 30)
@@ -313,7 +313,7 @@ def test_a_window_with_only_subagent_records_keeps_the_session_repo():
     ca.collect([{"type": "user", "cwd": A, "gitBranch": "b1", "message": {"content": "go"}}], fake_root, {}, context)
     usage = {"id": "m1", "model": "m", "usage": {"output_tokens": 4}}
     later = [{"type": "assistant", "cwd": B, "isSidechain": True, "message": usage}]
-    *_, tokens, session_repo, branch = ca.collect(later, fake_root, {}, context)
+    *_, tokens, session_repo, branch, _ = ca.collect(later, fake_root, {}, context)
 
     assert (session_repo, branch, tokens["m"]["output_tokens"]) == (A, "b1", 4)
 
@@ -333,6 +333,67 @@ def test_a_report_waits_for_another_report_of_the_same_session(tmp_path, capsys)
         ca.LOCK_TRIES = saved
 
     assert capsys.readouterr().out == "" and not state.exists()  # nothing read, so the next report still has it
+
+
+def prompt(text, **extra):
+    return {"type": "user", "cwd": A, "sessionId": "s-1", "message": {"content": text}, **extra}
+
+
+INTERRUPT = {
+    "type": "user",
+    "cwd": A,
+    "message": {"content": [{"type": "text", "text": "[Request interrupted by user]"}]},
+}
+REJECT = "The user doesn't want to proceed with this tool use. The tool use was rejected."
+
+
+def test_interrupts_and_rejections_mark_a_task_steered_once():
+    records = [
+        prompt("add the endpoint"),
+        tool_use("e1", "Edit", file_path=f"{A}/x.py"),
+        tool_result("e1", error=REJECT),
+        tool_use("b1", "Bash", command="make test"),
+        tool_result("b1", error=REJECT),
+        INTERRUPT,
+        prompt("use the existing helper instead"),
+        prompt("now the docs"),
+        {**INTERRUPT, "isSidechain": True},  # a subagent's copy of the stop is not a second interrupt
+    ]
+    repos, session, *_, session_id = ca.collect(records, fake_root)
+
+    assert {k: session[k] for k in ("turns", "turns_steered", "interrupts", "tool_rejections")} == {
+        "turns": 3,
+        "turns_steered": 1,
+        "interrupts": 1,
+        "tool_rejections": 2,
+    }
+    assert repos[A].counts["edits_rejected"] == 1 and session_id == "s-1"
+
+
+def test_a_steer_that_lands_in_the_next_report_still_counts_once():
+    context = {}
+    ca.collect([prompt("go")], fake_root, {}, context)
+    _, first, *_ = ca.collect([INTERRUPT], fake_root, {}, context)
+    _, second, *_ = ca.collect(
+        [tool_use("b1", "Bash", command="ls"), tool_result("b1", error=REJECT)], fake_root, {}, context
+    )
+
+    assert (first["turns_steered"], second["turns_steered"], second["tool_rejections"]) == (1, 0, 1)
+
+
+def test_efficiency_counts_and_session_id_ride_on_the_primary_event_only():
+    records = [
+        prompt("go"),
+        INTERRUPT,
+        tool_result("e1", {"filePath": f"{A}/x.py", "structuredPatch": patch("+a")}),
+        tool_result("e2", {"filePath": f"{B}/y.py", "structuredPatch": patch("+a")}),
+    ]
+    by_repo = {p["tags"]["repo"]: p["tags"] for p in ca.build_payloads(*ca.collect(records, fake_root), git=fake_git)}
+    keys = ("turns", "turns_steered", "interrupts", "tool_rejections")
+
+    assert [by_repo["repo-a"][k] for k in keys] == ["1", "1", "1", "0"]
+    assert [by_repo["repo-b"][k] for k in keys] == ["0", "0", "0", "0"]
+    assert by_repo["repo-a"]["session_id"] == by_repo["repo-b"]["session_id"] == "s-1"
 
 
 def test_a_link_planted_at_the_old_temp_name_is_not_followed(tmp_path):

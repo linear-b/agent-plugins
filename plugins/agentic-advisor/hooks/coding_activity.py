@@ -22,6 +22,7 @@ EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 SUBAGENT_TOOLS = {"Task", "Agent"}
 REJECTED = ("User rejected tool use", "doesn't want to proceed with this tool use")
 HOOK_BLOCKED = "hook error"  # a hook denied the call before anyone saw it: not a proposed edit
+INTERRUPTED = "[Request interrupted by user"  # Esc mid-turn; Claude Code records it as a user message
 # Files a checkout, stash or merge rewrites are not the agent's writing.
 # `git` only where a command starts, so the word inside a quoted script or string doesn't match.
 _GIT = r"(?:^|[;&|(\n])\s*git\s+(?:-C\s+\S+\s+)?"
@@ -147,12 +148,12 @@ def _is_prompt(r, content):
     if isinstance(content, list) and any(isinstance(x, dict) and x.get("type") == "tool_result" for x in content):
         return False
     text = _text(content).lstrip()
-    return bool(text) and not text.startswith("<")
+    return bool(text) and not text.startswith(("<", INTERRUPTED))
 
 
 def collect(records, repo_root, calls=None, context=None):
     """Parsed transcript records ->
-    ({repo root: Repo}, session Counter, {model: token Counter}, session repo, its branch).
+    ({repo root: Repo}, session Counter, {model: token Counter}, session repo, its branch, session id).
     `calls` (tool_use id -> what its result needs) is updated in place, so a call whose result lands in a later
     report is still settled then. `context` (the main session's folder and branch) is carried the same way, so a
     window holding only background-subagent records still knows the session's repo."""
@@ -162,7 +163,7 @@ def collect(records, repo_root, calls=None, context=None):
     calls = {} if calls is None else calls
     context = {} if context is None else context
     last_ts, cwd = None, ""
-    main_cwd, branch = context.get("cwd", ""), context.get("branch", "")
+    main_cwd, branch, session_id = context.get("cwd", ""), context.get("branch", ""), context.get("session_id", "")
 
     for r in records:
         if not isinstance(r, dict):
@@ -171,6 +172,7 @@ def collect(records, repo_root, calls=None, context=None):
         if not r.get("isSidechain"):  # a subagent may work in another worktree and branch
             main_cwd = r.get("cwd") or main_cwd
             branch = r.get("gitBranch") or branch
+            session_id = r.get("sessionId") or session_id
         ts = r.get("timestamp")
         # Subagents run inside the main session's time, so only main-session records count toward it.
         if isinstance(ts, str) and not r.get("isSidechain"):
@@ -210,8 +212,13 @@ def collect(records, repo_root, calls=None, context=None):
 
         if r.get("type") != "user":
             continue
+        steered = False  # the user stopped or turned down the agent in this record
         if _is_prompt(r, content):
             session["turns"] += 1
+            context["steered"] = False
+        elif not r.get("isSidechain") and _text(content).lstrip().startswith(INTERRUPTED):
+            session["interrupts"] += 1
+            steered = True
         settled = []  # (call, succeeded) for each tool result in this record
         for x in content if isinstance(content, list) else []:
             if not isinstance(x, dict) or x.get("type") != "tool_result":
@@ -220,11 +227,18 @@ def collect(records, repo_root, calls=None, context=None):
             settled.append((call, not x.get("is_error")))
             repo = call.get("repo", "")
             text = _text(x.get("content")) if x.get("is_error") else ""
+            if any(s in text for s in REJECTED):
+                session["tool_rejections"] += 1
+                steered = True
             if not repo or HOOK_BLOCKED in text:
                 continue
             repos[repo].counts["edits_proposed"] += 1
             if any(s in text for s in REJECTED):
                 repos[repo].counts["edits_rejected"] += 1
+        # A task counts as steered once, even when its interrupt lands in the next report.
+        if steered and not context.get("steered"):
+            session["turns_steered"] += 1
+            context["steered"] = True
 
         res = r.get("toolUseResult") if isinstance(r.get("toolUseResult"), dict) else {}
         path = res.get("filePath")
@@ -269,9 +283,9 @@ def collect(records, repo_root, calls=None, context=None):
         for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
             if isinstance(u.get(k), int):
                 tokens[model or "unknown"][k] += u[k]
-    context.update(cwd=main_cwd, branch=branch)
+    context.update(cwd=main_cwd, branch=branch, session_id=session_id)
     session_repo = repo_root(main_cwd, main_cwd) if main_cwd else ""
-    return repos, session, tokens, session_repo, branch
+    return repos, session, tokens, session_repo, branch, session_id
 
 
 def remote_url(raw):
@@ -301,7 +315,8 @@ def _account_email():
 
 
 def _session_tags(session, tokens):
-    tags = {k: str(session.get(k, 0)) for k in ("turns", "tool_calls", "subagents", "active_time_s")}
+    keys = ("turns", "turns_steered", "interrupts", "tool_rejections", "tool_calls", "subagents", "active_time_s")
+    tags = {k: str(session.get(k, 0)) for k in keys}
     total = Counter()
     for c in tokens.values():
         total.update(c)
@@ -320,7 +335,16 @@ def _session_tags(session, tokens):
 
 
 def build_payloads(
-    repos, session, tokens, session_repo, session_branch="", plugin_version="", effort="", git=_git, now_ms=None
+    repos,
+    session,
+    tokens,
+    session_repo,
+    session_branch="",
+    session_id="",
+    plugin_version="",
+    effort="",
+    git=_git,
+    now_ms=None,
 ):
     """One event per active repo. Session-wide counts and tokens go on one repo so they never double-count:
     the session folder's repo if it was active, else the busiest repo, else the session folder's repo."""
@@ -364,6 +388,7 @@ def build_payloads(
         tags.update(_session_tags(session, tokens) if repo == primary else {k: "0" for k in _session_tags({}, {})})
         for k, v in (
             ("branch", branch),
+            ("session_id", session_id),
             ("ticket", ticket.group(0) if ticket else ""),
             ("effort", effort),
             ("plugin_version", plugin_version),
