@@ -49,7 +49,7 @@ def _input(name, args):
         return {"skill": args.get("name") or (rid[len("skill::") :] if rid.startswith("skill::") else rid)}
     if name == "Bash":
         return {"command": args.get("command") or ""}
-    if name == "Agent":
+    if name == "Agent" or name not in TOOLS.values():
         return {}
     return {"file_path": args.get("path") or args.get("file_path") or ""}
 
@@ -86,7 +86,8 @@ def _patch(session_dir, meta, args):
     if before is None or after is None:
         before = str(args.get("oldStr") or "").splitlines()
         after = str(args.get("newStr") or args.get("text") or args.get("content") or "").splitlines()
-    return [l for l in difflib.unified_diff(before, after, lineterm="", n=0) if l[:1] in "+-" and l[:3] not in ("+++", "---")]
+    diff = list(difflib.unified_diff(before, after, lineterm="", n=0))[2:]  # [2:] drops the ---/+++ file headers
+    return [l for l in diff if l[:1] in "+-"]
 
 
 def _branch(cwd):
@@ -97,16 +98,17 @@ def _branch(cwd):
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() != "HEAD" else ""
 
 
-def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False):
+def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False, after=""):
     """Kiro records -> Claude records. `calls` and `done` carry tool calls across runs (updated in place).
-    `sidechain` marks a subagent's records, as Claude Code does, so they count edits but not turns or time."""
+    `sidechain` marks a subagent's records, as Claude Code does, so they count edits but not turns or time.
+    `after` skips records up to that timestamp (already written before Kiro rewrote the file)."""
     for raw in lines:
         try:
             rec = json.loads(raw)
         except ValueError:
             continue
         p = rec.get("payload") if isinstance(rec, dict) else None
-        if not isinstance(p, dict):
+        if not isinstance(p, dict) or (after and str(rec.get("timestamp") or "") <= after):
             continue
         base = {"timestamp": rec.get("timestamp"), "cwd": cwd, "sessionId": session_id}
         if branch:
@@ -120,7 +122,8 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
             text = {"type": "text", "text": str(p.get("content") or "")}
             yield {**base, "type": "assistant", "message": {"role": "assistant", "content": [text]}}
         elif kind == "tool_call":
-            tid, name = p.get("toolCallId"), TOOLS.get(p.get("toolName") or "")
+            # The reporting copy keeps every tool (coding activity counts them all); the hold needs only mapped ones.
+            tid, name = p.get("toolCallId"), TOOLS.get(p.get("toolName") or "") or (patches and p.get("toolName"))
             if not name or not tid or tid in calls:
                 continue
             args = p.get("args") if isinstance(p.get("args"), dict) else {}
@@ -177,15 +180,18 @@ def _load_state(path, out, session_dir):
     try:
         with open(path) as f:
             st = json.load(f)
-        offsets = dict(st["offsets"])
-        shrank = any(os.path.getsize(os.path.join(session_dir, n)) < o for n, o in offsets.items()
-                     if os.path.exists(os.path.join(session_dir, n)))
-        if os.path.getsize(out) >= st["size"] and not shrank:
+        offsets, last = dict(st["offsets"]), dict(st.get("last") or {})
+        if os.path.getsize(out) >= st["size"]:
             os.truncate(out, st["size"])  # drop a chunk whose run died before saving its state
-            return offsets, dict(st["calls"]), dict(st["done"])
+            # Kiro rewrote a file shorter: read it again from the start, skipping what was already written,
+            # so the output stays append-only for the reader that resumes by byte offset.
+            for n, o in offsets.items():
+                if os.path.exists(os.path.join(session_dir, n)) and os.path.getsize(os.path.join(session_dir, n)) < o:
+                    offsets[n] = 0
+            return offsets, dict(st["calls"]), dict(st["done"]), last
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    return {}, {}, {}  # no state, or a file shrank under us: rebuild from the start
+    return {}, {}, {}, {}  # no state, or our own output was cut: rebuild from the start
 
 
 def _new_lines(path, offset):
@@ -222,14 +228,21 @@ def main(argv):
                 time.sleep(0.1)
         else:
             return 0  # a parallel hook is converting; its output is current enough
-        offsets, calls, done = _load_state(out + ".state", out, session_dir)
+        offsets, calls, done, last = _load_state(out + ".state", out, session_dir)
         fresh = not offsets
         branch = _branch(cwd) if patches and cwd else ""  # coding activity tags the branch and its ticket
         chunk = []
         for name in _sources(session_dir):
-            lines, offsets[name] = _new_lines(os.path.join(session_dir, name), offsets.get(name, 0))
+            start = offsets.get(name, 0)
+            lines, offsets[name] = _new_lines(os.path.join(session_dir, name), start)
             records = convert(lines, session_dir, cwd, os.path.basename(session_dir), patches, calls, done,
-                              branch, sidechain=name != "messages.jsonl")
+                              branch, sidechain=name != "messages.jsonl", after=last.get(name, "") if start == 0 else "")
+            for raw in reversed(lines):  # newest timestamp read from this file, for a later rewrite
+                try:
+                    last[name] = max(last.get(name, ""), str(json.loads(raw).get("timestamp") or ""))
+                    break
+                except (ValueError, AttributeError):
+                    continue
             chunk.extend(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in records)
         with open(out, "w" if fresh else "a", encoding="utf-8") as f:
             f.write("".join(chunk))
@@ -238,6 +251,7 @@ def main(argv):
             "size": os.path.getsize(out),
             "calls": dict(list(calls.items())[-MAX_CARRIED:]),
             "done": dict(list(done.items())[-MAX_CARRIED:]),
+            "last": last,
         }
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(out) or ".", prefix=".t.")
         with os.fdopen(fd, "w") as f:

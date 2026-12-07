@@ -32,7 +32,7 @@ tool="$(jq -r "$CTOOL"' .tool_name // "" | ctool' <<<"$input" 2>/dev/null)"
 [ "$event" = "PreToolUse" ] && [ -z "$tool" ] && exit 0
 
 # The Kiro session this event belongs to (sessions/<workspace hash>/<session id>/messages.jsonl).
-transcript=""
+transcript=""; out=""
 sid="$(jq -r '.session_id // empty' <<<"$input" 2>/dev/null)"
 case "$sid" in sess_*[!A-Za-z0-9_-]*|"") sid="" ;; sess_*) ;; *) sid="" ;; esac
 src=""
@@ -43,8 +43,15 @@ fi
 # Rebuild it as a Claude transcript in the scripts' private state folder. The report also needs each
 # edit's line diff (coding activity), so it gets its own fuller copy.
 dir="${XDG_CACHE_HOME:-${HOME:-}/.cache}/agentic-advisor/kiro"
-if [ -n "$src" ] && command -v python3 >/dev/null 2>&1 && (umask 077; mkdir -p "$dir") 2>/dev/null && [ -O "$dir" ]; then
+# Private like log.sh: owned real folders made 0700, and never write through a planted link or file.
+safe_dir() { [ ! -L "$1" ] && [ -d "$1" ] && [ -O "$1" ] && chmod 700 "$1" 2>/dev/null; }
+safe_file() { [ ! -L "$1" ] && { [ ! -e "$1" ] || { [ -f "$1" ] && [ -O "$1" ]; }; }; }
+if [ -n "$src" ] && command -v python3 >/dev/null 2>&1 && (umask 077; mkdir -p "$dir") 2>/dev/null \
+   && safe_dir "$(dirname "$dir")" && safe_dir "$dir"; then
   if [ "$1" = "report" ]; then out="$dir/$sid.full.jsonl"; extra=--patches; else out="$dir/$sid.jsonl"; extra=""; fi
+  safe_file "$out" && safe_file "$out.lock" && safe_file "$out.state" || out=""
+fi
+if [ -n "$out" ]; then
   # shellcheck disable=SC2086  # $extra is one flag or nothing
   (umask 077; python3 -I "$here/kiro_transcript.py" "$src" "$out" $extra) 2>/dev/null && transcript="$out"
 fi

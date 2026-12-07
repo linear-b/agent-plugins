@@ -260,6 +260,8 @@ PY
   [ -n "$parsed" ] || parsed='{}'
   grading_tokens="$(numstr grading_tokens)"
   coding_tokens="$(numstr coding_tokens)"
+  # Kiro sessions carry no token usage: leave it unset rather than report zero.
+  if [ "$SOURCE" = "kiro" ]; then grading_tokens=""; coding_tokens=""; fi
   grading_duration="$(numstr grading_duration_s)"
   has_edit="$(jq -r '.has_edit // false' <<<"$parsed" 2>/dev/null || echo false)"
 }
