@@ -316,7 +316,7 @@ LINEARB_API_TOKEN=saved-token "$PLUGIN/kiro/install.sh" --observability --token 
 "$PLUGIN/kiro/install.sh" >/dev/null
 tok="$KIRO_HOME/agentic-advisor/kiro/token"
 token_saved() {
-  [ "$(cat "$tok")" = saved-token ] && [ "$(ls -l "$tok" | cut -c1-10)" = "-rw-------" ] \
+  [ "$(cat "$tok")" = saved-token ] && [ -n "$(find "$tok" -perm 600)" ] \
     && [ "$(cat "$KIRO_HOME/agentic-advisor/kiro/modes")" = observability ]
 }
 check "install: --token saves the token privately, and an update keeps it" token_saved
