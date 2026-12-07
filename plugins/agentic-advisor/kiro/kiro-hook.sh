@@ -62,6 +62,9 @@ if [ "$1" = "report" ]; then
   export LINEARB_AGENTIC_ADVISOR_MODES AGENTIC_ADVISOR_SOURCE=kiro
   bash "$target" <<<"$payload" >/dev/null 2>&1
   bash "$here/../hooks/agentic-advisor-activity.sh" <<<"$payload" >/dev/null 2>&1
+  # The rebuilt copies hold prompts and code: drop them when the session ends, and any left behind after a week.
+  if [ "$event" = "SessionEnd" ] && [ -n "$sid" ]; then rm -f "$dir/$sid".*; fi
+  find "$dir" -type f -mtime +7 -delete 2>/dev/null
   exit 0
 fi
 

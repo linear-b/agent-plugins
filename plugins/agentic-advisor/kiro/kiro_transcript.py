@@ -3,15 +3,18 @@ Kiro hooks pass no transcript; its session folder has messages.jsonl plus before
 
 Usage: kiro_transcript.py <messages.jsonl> <out.jsonl> [--patches]
 --patches adds each applied edit's line diff (from Kiro's snapshots), which coding activity counts.
-Output for a longer session only appends to the output for a shorter one, so a reader can resume by offset.
+Each run converts only the session lines added since the last one and appends them, so a reader that
+resumes by byte offset (coding_activity.py) never sees earlier records change.
 """
 
 import difflib
+import fcntl
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import unquote, urlsplit
 
 # Kiro tool name -> the Claude one the scripts check; others are dropped.
@@ -50,8 +53,8 @@ def _input(name, args):
     return {"file_path": args.get("path") or args.get("file_path") or ""}
 
 
-def _snapshot(session_dir, uri):
-    """kiro-snapshot-v2://<session>:<id>/?originalPath=<path> -> that file's lines ([] if it didn't exist)."""
+def _snapshot(session_dir, uri, missing=None):
+    """kiro-snapshot-v2://<session>:<id>/?originalPath=<path> -> that file's lines (`missing` if absent)."""
     if not uri:
         return None
     u = urlsplit(uri)
@@ -67,7 +70,7 @@ def _snapshot(session_dir, uri):
         with open(path, encoding="utf-8", errors="replace") as f:
             return f.read().splitlines()
     except FileNotFoundError:
-        return []  # no "before" copy: the edit created the file
+        return missing
     except OSError:
         return None
 
@@ -77,7 +80,8 @@ def _patch(session_dir, meta, args):
     cp = (((meta or {}).get("kiro") or {}).get("checkpoint")) or {}
     before = after = None
     if cp.get("original") != cp.get("modified"):  # a whole-file write can record one copy for both
-        before, after = _snapshot(session_dir, cp.get("original")), _snapshot(session_dir, cp.get("modified"))
+        # No "before" copy: the edit created the file. No "after" copy: fall back to the edit's text.
+        before, after = _snapshot(session_dir, cp.get("original"), []), _snapshot(session_dir, cp.get("modified"))
     if before is None or after is None:
         before = str(args.get("oldStr") or "").splitlines()
         after = str(args.get("newStr") or args.get("text") or args.get("content") or "").splitlines()
@@ -92,9 +96,8 @@ def _branch(cwd):
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() != "HEAD" else ""
 
 
-def convert(lines, session_dir, cwd, session_id, patches):
-    calls, done = {}, set()
-    branch = _branch(cwd) if patches and cwd else ""  # coding activity tags the branch and its ticket
+def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""):
+    """Kiro records -> Claude records. `calls` and `done` carry tool calls across runs (updated in place)."""
     for raw in lines:
         try:
             rec = json.loads(raw)
@@ -117,7 +120,7 @@ def convert(lines, session_dir, cwd, session_id, patches):
             if not name or not tid or tid in calls:
                 continue
             args = p.get("args") if isinstance(p.get("args"), dict) else {}
-            calls[tid] = (name, args)
+            calls[tid] = [name, args]
             use = {"type": "tool_use", "id": tid, "name": name, "input": _input(name, args)}
             yield {**base, "type": "assistant", "message": {"role": "assistant", "content": [use]}}
         elif kind in ("interaction_resolved", "tool_result"):
@@ -133,7 +136,7 @@ def convert(lines, session_dir, cwd, session_id, patches):
                 ok = bool(p.get("success"))
                 if HOOK_DENIED in text:
                     text = "hook error: " + text
-            done.add(tid)
+            done[tid] = 1
             result = {"type": "tool_result", "tool_use_id": tid, "content": "" if ok else text, "is_error": not ok}
             out = {**base, "type": "user", "message": {"role": "user", "content": [result]}}
             name, args = calls[tid]
@@ -148,6 +151,22 @@ def convert(lines, session_dir, cwd, session_id, patches):
             yield {**base, "type": "user", "message": {"role": "user", "content": stop}}
 
 
+MAX_CARRIED = 500  # tool calls remembered across runs; one still open after that many is dropped
+LOCK_TRIES = 30  # x 0.1s waiting for a parallel hook converting the same session
+
+
+def _load_state(path, out):
+    try:
+        with open(path) as f:
+            st = json.load(f)
+        if os.path.getsize(out) >= st["size"]:
+            os.truncate(out, st["size"])  # drop a chunk whose run died before saving its state
+            return st["offset"], dict(st["calls"]), dict(st["done"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return 0, {}, {}  # no state, or the output changed under us: rebuild from the start
+
+
 def main(argv):
     if len(argv) < 3:
         return 1
@@ -159,22 +178,40 @@ def main(argv):
     except (OSError, ValueError):
         info = {}
     cwd = ((info.get("workspacePaths") or info.get("rootPaths") or [""])[0]) if isinstance(info, dict) else ""
-    try:
-        with open(src, "rb") as f:
-            data = f.read()
-    except OSError:
-        return 1
-    # Complete lines only: Kiro may be mid-write on the last one.
-    lines = data[: data.rfind(b"\n") + 1].decode("utf-8", "replace").split("\n")[:-1]
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(out) or ".", prefix=".t.")
-    try:
+    with open(out + ".lock", "a") as lock:
+        for _ in range(LOCK_TRIES):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            return 0  # a parallel hook is converting; its output is current enough
+        offset, calls, done = _load_state(out + ".state", out)
+        try:
+            with open(src, "rb") as f:
+                f.seek(offset)
+                data = f.read()
+        except OSError:
+            return 1
+        # Complete lines only: Kiro may be mid-write on the last one.
+        end = data.rfind(b"\n") + 1
+        lines = data[:end].decode("utf-8", "replace").split("\n")[:-1]
+        branch = _branch(cwd) if patches and cwd else ""  # coding activity tags the branch and its ticket
+        records = convert(lines, session_dir, cwd, os.path.basename(session_dir), patches, calls, done, branch)
+        chunk = "".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in records)
+        with open(out, "w" if offset == 0 else "a", encoding="utf-8") as f:
+            f.write(chunk)
+        state = {
+            "offset": offset + end,
+            "size": os.path.getsize(out),
+            "calls": dict(list(calls.items())[-MAX_CARRIED:]),
+            "done": dict(list(done.items())[-MAX_CARRIED:]),
+        }
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(out) or ".", prefix=".t.")
         with os.fdopen(fd, "w") as f:
-            for r in convert(lines, session_dir, cwd, os.path.basename(session_dir), patches):
-                f.write(json.dumps(r, ensure_ascii=False) + "\n")
-        os.replace(tmp, out)
-    except BaseException:
-        os.unlink(tmp)
-        raise
+            json.dump(state, f)
+        os.replace(tmp, out + ".state")
     return 0
 
 
