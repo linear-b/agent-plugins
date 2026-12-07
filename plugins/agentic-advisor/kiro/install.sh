@@ -64,6 +64,10 @@ mv "$dest.new" "$dest"
 
 rm -rf "$skill"
 cp -R "$dest/skills/agentic-advisor" "$skill"
+# Kiro's copy of the skill also reads the token --token saved; Claude Code's copy doesn't.
+awk -v f="$dest/kiro/token" '{ print } /^AUTH=\(-H @- / && !done {
+  print "[ -n \"${LINEARB_API_TOKEN:-}\" ] || LINEARB_API_TOKEN=\"$(cat \"" f "\" 2>/dev/null)\"   # saved by install.sh --token; never print it"
+  done = 1 }' "$dest/skills/agentic-advisor/SKILL.md" > "$skill/SKILL.md"
 
 # Global hooks (V3). PreToolUse matches every tool: the adapter drops the ones that don't matter.
 run="$(printf '%q' "$dest/kiro/kiro-hook.sh")"   # Kiro runs the command through a shell

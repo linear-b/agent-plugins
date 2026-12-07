@@ -42,14 +42,12 @@ All signals come from LinearB's **public API** over `curl` — no MCP connector 
 ```bash
 LB="${LINEARB_API_URL:-https://public-api.linearb.io}"; LB="${LB%/}"
 AUTH=(-H @- -H "Content-Type: application/json")
-# Kiro installs can save the token in a file instead (install.sh --token); never print it
-[ -n "${LINEARB_API_TOKEN:-}" ] || LINEARB_API_TOKEN="$(cat "${KIRO_HOME:-$HOME/.kiro}/agentic-advisor/kiro/token" 2>/dev/null)"
 set -o pipefail   # with curl -f, a failed request fails the whole pipeline instead of looking like "no rows"
 ```
 
 **A failed call is not an empty result.** With `-f`, any HTTP 4xx/5xx or timeout makes `curl` exit non-zero (e.g. `curl: (22) The requested URL returned error: 401`). Treat that signal as **unavailable** — a failed repositories call is not "repo not found", a failed measurements call is not "dormant" — and **never grade LOW from missing data.** **HTTP 401/403 means the token is invalid or expired:** stop calling, grade **MEDIUM (signals unavailable)**, and tell the user to refresh `LINEARB_API_TOKEN`. The one exception: a 403 on a call reshaped from what this skill shows (e.g. two ids in `repository_ids`) is the token's scope refusing that shape, not an expired token — send it as shown instead.
 
-**Token gate:** if `LINEARB_API_TOKEN` is still empty after the setup lines above, do **not** call — grade **MEDIUM** with the evidence `LINEARB_API_TOKEN not set`, print the verdict, then tell the user in one plain sentence that LinearB signals and usage reporting stay off until they add `LINEARB_API_TOKEN` to `~/.claude/settings.json` under `env` and restart Claude Code (in Kiro: run the plugin's `kiro/install.sh --token`; see the plugin README). Then continue. Never block the task. The same token authenticates both these reads and the optional reporter hook. On any timeout or non-2xx, treat that one signal as unavailable rather than failing the task.
+**Token gate:** if `LINEARB_API_TOKEN` is empty, do **not** call — grade **MEDIUM** with the evidence `LINEARB_API_TOKEN not set`, print the verdict, then tell the user in one plain sentence that LinearB signals and usage reporting stay off until they add `LINEARB_API_TOKEN` to `~/.claude/settings.json` under `env` and restart Claude Code (see the plugin README). Then continue. Never block the task. The same token authenticates both these reads and the optional reporter hook. On any timeout or non-2xx, treat that one signal as unavailable rather than failing the task.
 
 ## Before Gathering Signals (cheap exits)
 

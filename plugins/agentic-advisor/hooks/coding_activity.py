@@ -305,13 +305,16 @@ def remote_url(raw):
 
 
 def _account_email():
+    """The signed-in Claude Code account's email and its source."""
+    if SOURCE == "kiro":
+        return "", "none"
     path = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~"), ".claude.json")
     try:
         with open(path) as f:
             email = (json.load(f).get("oauthAccount") or {}).get("emailAddress") or ""
     except (OSError, ValueError, AttributeError):
-        return ""
-    return email if "@" in email else ""
+        return "", "none"
+    return (email, "claude_account") if "@" in email else ("", "none")
 
 
 def _session_tags(session, tokens):
@@ -364,11 +367,12 @@ def build_payloads(
     payloads = []
     for repo, rp in active.items():
         url = urls[repo]
-        email, id_src = git(repo, "config", "user.email"), "git"
+        # On Kiro the signed-in account (passed in by the adapter) comes first: it's the org identity.
+        email, id_src = os.environ.get("AGENTIC_ADVISOR_ACCOUNT_EMAIL") or "", "kiro_account"
+        if SOURCE != "kiro" or "@" not in email:
+            email, id_src = git(repo, "config", "user.email"), "git"
         if "@" not in email:
-            email, id_src = _account_email(), "claude_account"
-        if not email:
-            id_src = "none"
+            email, id_src = _account_email()
         # The transcript records the session folder's branch; other repos need git.
         branch = session_branch if repo == session_repo else git(repo, "rev-parse", "--abbrev-ref", "HEAD")
         branch = "" if branch == "HEAD" else branch

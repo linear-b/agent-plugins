@@ -26,11 +26,11 @@ setup() {
   git -C "$REPO" remote add origin git@github.com:acme/widgets.git
   cat > "$T/bin/curl" <<STUB
 #!/usr/bin/env bash
+cat >> "$T/headers"   # the key header, before the payload lands
 while [ \$# -gt 0 ]; do
   case "\$1" in --data-binary) tmp="\$(mktemp "$T/payload.XXXXXX")"; cat "\${2#@}" > "\$tmp"; mv "\$tmp" "$T/curl/call.\${tmp##*.}"; shift ;; esac
   shift
 done
-cat >/dev/null
 STUB
   chmod +x "$T/bin/curl"
   export PATH="$T/bin:$PATH"
@@ -340,10 +340,50 @@ check "report: with no token in the shell, the one install.sh saved is used" sav
 teardown
 
 setup
-mkdir -p "$KIRO_HOME/agentic-advisor/kiro"; printf 'saved-token\n' > "$KIRO_HOME/agentic-advisor/kiro/token"
-line="$(grep -F 'agentic-advisor/kiro/token' "$PLUGIN/skills/agentic-advisor/SKILL.md")"
-skill_reads_token() { [ "$(unset LINEARB_API_TOKEN; eval "$line"; printf '%s' "$LINEARB_API_TOKEN")" = saved-token ]; }
-check "skill: its setup lines pick up the token install.sh saved" skill_reads_token
+LINEARB_API_TOKEN=saved-token "$PLUGIN/kiro/install.sh" --token >/dev/null
+export LINEARB_API_TOKEN=env-token
+ADAPTER_SAVED="$ADAPTER"; ADAPTER="$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh"
+add_skill; add_say "$LOW"
+run report Stop
+await_calls 1
+ADAPTER="$ADAPTER_SAVED"
+env_token_wins() { grep -q 'env-token' "$T/headers" && ! grep -q 'saved-token' "$T/headers"; }
+check "report: a token exported in the shell wins over the saved one" env_token_wins
+teardown
+
+setup
+LINEARB_API_TOKEN=saved-token "$PLUGIN/kiro/install.sh" --token >/dev/null
+setup_lines() { sed -n '/^LB=/,/^set -o pipefail/p' "$1"; }
+skill_token() { (unset LINEARB_API_TOKEN; [ -n "${1:-}" ] && export LINEARB_API_TOKEN="$1"; eval "$(setup_lines "$KIRO_HOME/skills/agentic-advisor/SKILL.md")"; printf '%s' "${LINEARB_API_TOKEN:-}"); }
+skill_reads_token() {
+  [ "$(skill_token)" = saved-token ] && [ "$(skill_token env-token)" = env-token ] \
+    && ! grep -q 'agentic-advisor/kiro/token' "$PLUGIN/skills/agentic-advisor/SKILL.md"
+}
+check "skill: only Kiro's copy picks up the saved token, and an exported one still wins" skill_reads_token
+teardown
+
+setup
+cat > "$T/bin/kiro-cli" <<STUB
+#!/usr/bin/env bash
+echo x >> "$T/whoami"
+echo '{"accountType":"IamIdentityCenter","email":"dev@acme.example"}'
+echo Profile:
+STUB
+chmod +x "$T/bin/kiro-cli"
+add_skill; add_say "$LOW"
+add_edit src/app.py $'a\n' $'a\nb\n' e1
+export LINEARB_AGENTIC_ADVISOR_MODES=observability
+run report Stop
+await_calls 2
+add_edit src/b.py $'x\n' $'x\ny\n' e2
+run report Stop
+await_calls 3
+unset LINEARB_AGENTIC_ADVISOR_MODES
+kiro_identity() {
+  cat "$T"/curl/call.* | jq -se 'length >= 3 and all(.[]; .entity.contributor_email == "dev@acme.example" and .tags.identity_source == "kiro_account")' >/dev/null \
+    && [ "$(wc -l < "$T/whoami" | tr -d ' ')" = 1 ]
+}
+check "report: the signed-in Kiro account comes before git's email, asked once per session" kiro_identity
 teardown
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

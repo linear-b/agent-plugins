@@ -68,7 +68,17 @@ if [ "$1" = "report" ]; then
   [ -n "${LINEARB_AGENTIC_ADVISOR_MODES:-}" ] || LINEARB_AGENTIC_ADVISOR_MODES="$(cat "$here/modes" 2>/dev/null)"
   # Likewise the token from install.sh --token; one exported in the shell still wins.
   [ -n "${LINEARB_API_TOKEN:-}" ] || LINEARB_API_TOKEN="$(cat "$here/token" 2>/dev/null)"
-  export LINEARB_AGENTIC_ADVISOR_MODES LINEARB_API_TOKEN AGENTIC_ADVISOR_SOURCE=kiro
+  # The signed-in Kiro account (IAM Identity Center or Builder ID): the reports' email, ahead of git's.
+  # kiro-cli takes ~1s, so it's asked once per session.
+  email=""; ef="$dir/$sid.email"
+  if [ -n "$out" ] && safe_file "$ef"; then
+    email="$(cat "$ef" 2>/dev/null)"
+    if [ -z "$email" ] && command -v kiro-cli >/dev/null 2>&1; then
+      email="$(kiro-cli whoami --format json 2>/dev/null | head -1 | jq -r '.email // empty' 2>/dev/null)"
+      case "$email" in *@*) (umask 077; printf '%s' "$email" > "$ef") ;; *) email="" ;; esac
+    fi
+  fi
+  export LINEARB_AGENTIC_ADVISOR_MODES LINEARB_API_TOKEN AGENTIC_ADVISOR_SOURCE=kiro AGENTIC_ADVISOR_ACCOUNT_EMAIL="$email"
   bash "$target" <<<"$payload" >/dev/null 2>&1
   bash "$here/../hooks/agentic-advisor-activity.sh" <<<"$payload" >/dev/null 2>&1
   # The rebuilt copies hold prompts and code: drop them when the session ends, and any left behind after a week.

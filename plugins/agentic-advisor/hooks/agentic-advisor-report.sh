@@ -145,11 +145,19 @@ if ! git -C "$git_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   led="$(jq -r 'select(.message.role?=="assistant") | .message.content? // [] | .[]? | select(.type?=="tool_use" and (.name=="Edit" or .name=="Write")) | .input.file_path // empty' "$transcript" 2>/dev/null | tail -1)"
   [ -n "$led" ] && git_dir="$(dirname "$led")"
 fi
-email="$(git -C "$git_dir" config user.email 2>/dev/null || true)"
-case "$email" in *@*) identity_source="git" ;; *) email=""; identity_source="none" ;; esac
+# On Kiro the signed-in account (passed in by the adapter) comes first: it's the org identity Kiro bills.
+email=""; identity_source="none"
+if [ "$SOURCE" = "kiro" ]; then
+  email="${AGENTIC_ADVISOR_ACCOUNT_EMAIL:-}"
+  case "$email" in *@*) identity_source="kiro_account" ;; *) email="" ;; esac
+fi
+if [ -z "$email" ]; then
+  email="$(git -C "$git_dir" config user.email 2>/dev/null || true)"
+  case "$email" in *@*) identity_source="git" ;; *) email="" ;; esac
+fi
 # Fallback: the signed-in Claude Code account, for machines with no git identity.
 # ~/.claude.json is an undocumented file, so a missing/odd one is simply skipped.
-if [ -z "$email" ]; then
+if [ -z "$email" ] && [ "$SOURCE" != "kiro" ]; then
   email="$(jq -r '.oauthAccount.emailAddress // empty' "${CLAUDE_CONFIG_DIR:-${HOME:-}}/.claude.json" 2>/dev/null || true)"
   case "$email" in *@*) identity_source="claude_account" ;; *) email="" ;; esac
 fi

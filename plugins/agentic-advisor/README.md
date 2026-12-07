@@ -21,14 +21,14 @@ Kiro has no plugin marketplace that carries hooks, so a script installs the skil
 
 ```
 d="$(mktemp -d)" && curl -fsSL https://github.com/linear-b/agent-plugins/archive/refs/tags/agentic-advisor--v1.8.0.tar.gz \
-  | tar xz -C "$d" --strip-components=1 && bash "$d/plugins/agentic-advisor/kiro/install.sh" --token
+  | tar xz -C "$d" --strip-components=1 && bash "$d/plugins/agentic-advisor/kiro/install.sh" --token; rm -rf "$d"
 ```
 
 `--token` saves your LinearB API token for Kiro: it takes `LINEARB_API_TOKEN` from the environment, or asks for it. Without it, export `LINEARB_API_TOKEN` in the shell you start Kiro from. Then start Kiro with the V3 engine (`kiro-cli --v3`); the hooks are V3 only. Run the script again to update (the token and mode are kept), or with `--uninstall` to remove it. Add `--observability` to also report coding activity: Kiro doesn't read Claude Code's managed settings, so the installer saves the mode instead (`LINEARB_AGENTIC_ADVISOR_MODES` in the shell still wins).
 
 To roll it out to everyone, have your device-management tool (Jamf, Kandji, Intune) run the same command as each developer, with `LINEARB_API_TOKEN` set and `--observability --token`. Kiro's own Enterprise Management can distribute skills but not hooks or environment variables, so it can't install this on its own.
 
-The grade, the hold before the first edit, the effort report and coding activity work as in Claude Code, with `source: kiro`. Edit line counts come from Kiro's before/after copies of each edited file. Not on Kiro: token counts (Kiro records credits, not tokens), lines changed by shell commands, and showing the verdict line as a notice. As in Claude Code, the hold covers Kiro's file-edit tools, not files changed by a shell command.
+The grade, the hold before the first edit, the effort report and coding activity work as in Claude Code, with `source: kiro`. Reports name the signed-in Kiro account's email (`kiro-cli whoami`) as the contributor, ahead of git's. Edit line counts come from Kiro's before/after copies of each edited file. Not on Kiro: token counts (Kiro records credits, not tokens), lines changed by shell commands, and showing the verdict line as a notice. As in Claude Code, the hold covers Kiro's file-edit tools, not files changed by a shell command.
 
 ## What you'll see
 
