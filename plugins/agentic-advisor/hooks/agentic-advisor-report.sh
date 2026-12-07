@@ -51,9 +51,11 @@ set -uo pipefail
 
 # Troubleshooting log (on by default, LINEARB_DEBUG=0 turns it off). A missing log.sh only loses the log.
 # shellcheck disable=SC1091  # log.sh sits next to this script
+# shellcheck disable=SC2329  # redact is called from post.sh
 . "$(dirname "${BASH_SOURCE[0]:-$0}")/log.sh" 2>/dev/null || { dbg() { :; }; redact() { cat; }; }
 
 API_URL="${LINEARB_API_URL:-https://public-api.linearb.io}"
+# shellcheck disable=SC2034  # read by post.sh
 REPORT_URL="${API_URL%/}/api/v1/report/metric"
 METRIC_NAME="agentic_advisor.effort_decision"
 SOURCE="claude-code"
@@ -188,26 +190,8 @@ plugin_version="$(jq -r '.version // empty' "$plugin_root/.claude-plugin/plugin.
 
 ts="$(( $(date +%s) * 1000 ))"
 
-post() { # $1 = payload json, $2 = short description for the debug log
-  [ -n "$1" ] || return 0
-  # Detach: Claude Code does not wait for SessionEnd hooks before exiting, so run
-  # curl in a fully backgrounded subshell (reparented to init) — the POST completes
-  # even after the hook returns and the session process is gone.
-  # Token on stdin (-H @-), payload from a private temp file: neither is in curl's argv.
-  local pf; pf="$(umask 077; mktemp "$marker_dir/payload.XXXXXX" 2>/dev/null)" || { dbg "$event: error: no temp file for ${2:-event}"; return 0; }
-  printf '%s' "$1" > "$pf" || { rm -f "$pf"; dbg "$event: error: could not write ${2:-event}"; return 0; }
-  ( ( umask 077   # $pf.out / $pf.err come from redirection, not mktemp
-      code="$(curl -sS -m 5 -o "$pf.out" -w '%{http_code}' -X POST "$REPORT_URL" \
-        -H @- -H "Content-Type: application/json" \
-        --data-binary @"$pf" <<<"x-api-key: $token" 2>"$pf.err")"; rc=$?
-      why=""
-      # Network failures carry curl's reason; 4xx/5xx carry the server's. Redact before cutting,
-      # so a cut can't leave half an email behind.
-      if [ "$rc" -ne 0 ]; then why=" (curl exit $rc: $(head -c 4096 "$pf.err" 2>/dev/null | tr -d '\n' | redact | cut -c1-200))"
-      elif [ "${code:-0}" -ge 400 ] 2>/dev/null; then why=" (response: $(head -c 4096 "$pf.out" 2>/dev/null | tr -d '\n' | redact | cut -c1-300))"; fi
-      rm -f "$pf" "$pf.out" "$pf.err"
-      dbg "$event: sent ${2:-event} -> HTTP ${code:-none} to ${API_URL%/}$why" ) & ) 2>/dev/null || true
-}
+# shellcheck disable=SC1091  # post.sh sits next to this script
+. "$(dirname "${BASH_SOURCE[0]:-$0}")/post.sh" 2>/dev/null || exit 0
 
 # Transcript parse -> token windows + flags, in one pass. Run lazily (only once we know
 # we're about to emit) so the per-turn Stop hook stays cheap when there's nothing new.
