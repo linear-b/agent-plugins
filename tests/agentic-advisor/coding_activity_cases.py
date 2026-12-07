@@ -297,6 +297,42 @@ def test_a_half_written_last_line_waits(tmp_path):
     assert lines == ['{"a": 1}'] and offset == 9
 
 
+def test_a_line_separator_inside_a_json_string_does_not_split_the_record(tmp_path):
+    f = tmp_path / "t.jsonl"
+    f.write_text(json.dumps({"a": "x\u2028y"}, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    lines, _ = ca.read_new_lines(str(f), 0)
+
+    assert [json.loads(line) for line in lines] == [{"a": "x\u2028y"}]
+
+
+def test_a_window_with_only_subagent_records_keeps_the_session_repo():
+    context = {}
+    ca.collect([{"type": "user", "cwd": A, "gitBranch": "b1", "message": {"content": "go"}}], fake_root, {}, context)
+    usage = {"id": "m1", "model": "m", "usage": {"output_tokens": 4}}
+    later = [{"type": "assistant", "cwd": B, "isSidechain": True, "message": usage}]
+    *_, tokens, session_repo, branch = ca.collect(later, fake_root, {}, context)
+
+    assert (session_repo, branch, tokens["m"]["output_tokens"]) == (A, "b1", 4)
+
+
+def test_a_report_waits_for_another_report_of_the_same_session(tmp_path, capsys):
+    import fcntl
+
+    transcript, state = tmp_path / "s.jsonl", tmp_path / "s.activity"
+    transcript.write_text(json.dumps({"type": "user", "cwd": A, "message": {"content": "go"}}) + "\n")
+    saved = ca.LOCK_TRIES
+    ca.LOCK_TRIES = 2
+    try:
+        with open(f"{state}.lock", "a") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            ca.main(["", str(transcript), str(state), "1.0", ""])
+    finally:
+        ca.LOCK_TRIES = saved
+
+    assert capsys.readouterr().out == "" and not state.exists()  # nothing read, so the next report still has it
+
+
 def test_main_reports_each_window_once(tmp_path, capsys):
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)

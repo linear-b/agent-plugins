@@ -5,6 +5,7 @@ Usage: coding_activity.py <transcript> <state_file> <plugin_version> <effort> ->
 """
 
 import calendar
+import fcntl
 import json
 import os
 import re
@@ -48,6 +49,7 @@ def _command_dir(command, cwd):
 
 MAX_GAP_S = 300  # a longer pause between records is idle time, not activity
 MAX_CARRIED_CALLS = 200
+LOCK_TRIES = 50  # x 0.1s waiting for another report of the same session
 TICKET = re.compile(r"[A-Z][A-Z0-9]+-[0-9]+")
 # Every event carries all of these, zeros included, so a missing count never shows up as NULL.
 COUNTS = (
@@ -82,7 +84,8 @@ def read_new_lines(path, offset):
     except OSError:
         return [], offset
     end = data.rfind(b"\n") + 1
-    return data[:end].decode("utf-8", "replace").splitlines(), offset + end
+    # Split on JSONL's \n only: splitlines() also breaks on U+2028, which is valid inside a JSON string.
+    return data[:end].decode("utf-8", "replace").split("\n")[:-1], offset + end
 
 
 def _git(cwd, *args):
@@ -146,16 +149,19 @@ def _is_prompt(r, content):
     return bool(text) and not text.startswith("<")
 
 
-def collect(records, repo_root, calls=None):
+def collect(records, repo_root, calls=None, context=None):
     """Parsed transcript records ->
     ({repo root: Repo}, session Counter, {model: token Counter}, session repo, its branch).
     `calls` (tool_use id -> what its result needs) is updated in place, so a call whose result lands in a later
-    report is still settled then."""
+    report is still settled then. `context` (the main session's folder and branch) is carried the same way, so a
+    window holding only background-subagent records still knows the session's repo."""
     repos = defaultdict(Repo)
     session = Counter()
     usage_by_msg = {}  # message id -> (model, usage); a streamed message repeats its usage, keep the last
     calls = {} if calls is None else calls
-    last_ts, cwd, main_cwd, branch = None, "", "", ""
+    context = {} if context is None else context
+    last_ts, cwd = None, ""
+    main_cwd, branch = context.get("cwd", ""), context.get("branch", "")
 
     for r in records:
         if not isinstance(r, dict):
@@ -262,6 +268,7 @@ def collect(records, repo_root, calls=None):
         for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
             if isinstance(u.get(k), int):
                 tokens[model or "unknown"][k] += u[k]
+    context.update(cwd=main_cwd, branch=branch)
     session_repo = repo_root(main_cwd, main_cwd) if main_cwd else ""
     return repos, session, tokens, session_repo, branch
 
@@ -386,16 +393,15 @@ def subagent_transcripts(transcript):
         return []
 
 
-def main(argv):
-    transcript, state_file, plugin_version, effort = (list(argv[1:]) + ["", "", "", ""])[:4]
-    if not transcript or not state_file:
-        return
+def _collect_window(transcript, state_file):
+    """Read the transcript lines since the last report, collect them, and save the new state."""
     try:
         with open(state_file) as f:
             state = json.load(f)
         offsets, calls = dict(state["offsets"]), dict(state["calls"])
+        context = dict(state.get("context") or {})
     except (OSError, ValueError, KeyError, TypeError):
-        offsets, calls = {}, {}
+        offsets, calls, context = {}, {}, {}
     records = []
     for path in [transcript] + subagent_transcripts(transcript):
         lines, offsets[path] = read_new_lines(path, offsets.get(path, 0))
@@ -404,13 +410,31 @@ def main(argv):
                 records.append(json.loads(line))
             except ValueError:
                 continue
-    collected = collect(records, make_repo_root(), calls)
+    collected = collect(records, make_repo_root(), calls, context)
     # Save state before reporting: a lost POST drops one window, a resent one would double-count it.
     # Calls still waiting for a result carry over; interrupted ones never settle, so keep only the newest.
     tmp = f"{state_file}.{os.getpid()}"
     with open(tmp, "w") as f:
-        json.dump({"offsets": offsets, "calls": dict(list(calls.items())[-MAX_CARRIED_CALLS:])}, f)
+        json.dump({"offsets": offsets, "calls": dict(list(calls.items())[-MAX_CARRIED_CALLS:]), "context": context}, f)
     os.replace(tmp, state_file)
+    return collected
+
+
+def main(argv):
+    transcript, state_file, plugin_version, effort = (list(argv[1:]) + ["", "", "", ""])[:4]
+    if not transcript or not state_file:
+        return
+    # One report per session at a time: Stop and SessionEnd can overlap, and both would read the same offsets.
+    with open(f"{state_file}.lock", "a") as lock:
+        for _ in range(LOCK_TRIES):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            return  # the other report is still running and will cover this window
+        collected = _collect_window(transcript, state_file)
     for payload in build_payloads(*collected, plugin_version, effort):
         print(json.dumps(payload))
 
