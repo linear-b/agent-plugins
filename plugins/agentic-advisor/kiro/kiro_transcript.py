@@ -155,16 +155,16 @@ MAX_CARRIED = 500  # tool calls remembered across runs; one still open after tha
 LOCK_TRIES = 30  # x 0.1s waiting for a parallel hook converting the same session
 
 
-def _load_state(path, out):
+def _load_state(path, out, src):
     try:
         with open(path) as f:
             st = json.load(f)
-        if os.path.getsize(out) >= st["size"]:
+        if os.path.getsize(out) >= st["size"] and os.path.getsize(src) >= st["offset"]:
             os.truncate(out, st["size"])  # drop a chunk whose run died before saving its state
             return st["offset"], dict(st["calls"]), dict(st["done"])
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    return 0, {}, {}  # no state, or the output changed under us: rebuild from the start
+    return 0, {}, {}  # no state, or a file shrank under us: rebuild from the start
 
 
 def main(argv):
@@ -187,7 +187,7 @@ def main(argv):
                 time.sleep(0.1)
         else:
             return 0  # a parallel hook is converting; its output is current enough
-        offset, calls, done = _load_state(out + ".state", out)
+        offset, calls, done = _load_state(out + ".state", out, src)
         try:
             with open(src, "rb") as f:
                 f.seek(offset)

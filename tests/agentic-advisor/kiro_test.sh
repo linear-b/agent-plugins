@@ -192,6 +192,14 @@ check "activity: a rejected edit and a cancelled turn count as steering" steered
 teardown
 
 setup
+for _ in 1 2 3 4 5 6 7 8; do add_say "padding before Kiro rewrote the session"; done
+run trigger PreToolUse "$(edit src/app.py)"
+: > "$SESSION"; add_skill; add_say "$LOW"
+run trigger PreToolUse "$(edit src/app.py)"
+check "hold: a session file Kiro rewrote shorter is read again from the start" allowed
+teardown
+
+setup
 add_skill; add_say "$LOW"
 run report SessionEnd
 await_calls 1
