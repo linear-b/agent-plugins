@@ -21,12 +21,14 @@ Kiro has no plugin marketplace that carries hooks, so a script installs the skil
 
 ```
 git clone https://github.com/linear-b/agent-plugins.git
-agent-plugins/plugins/agentic-advisor/kiro/install.sh
+agent-plugins/plugins/agentic-advisor/kiro/install.sh --token
 ```
 
-Export `LINEARB_API_TOKEN` in the shell you start Kiro from, then start it with the V3 engine (`kiro-cli --v3`); the hooks are V3 only. Run the script again to update, or with `--uninstall` to remove it. Add `--observability` to also report coding activity: Kiro doesn't read Claude Code's managed settings, so the installer saves the mode instead (`LINEARB_AGENTIC_ADVISOR_MODES` in the shell still wins).
+`--token` saves your LinearB API token for Kiro: it takes `LINEARB_API_TOKEN` from the environment, or asks for it. Without it, export `LINEARB_API_TOKEN` in the shell you start Kiro from. To update later, run `git -C agent-plugins pull` and the script again. Then start Kiro with the V3 engine (`kiro-cli --v3`); the hooks are V3 only. An update keeps the token and mode, or with `--uninstall` to remove it. Add `--observability` to also report coding activity: Kiro doesn't read Claude Code's managed settings, so the installer saves the mode instead (`LINEARB_AGENTIC_ADVISOR_MODES` in the shell still wins).
 
-The grade, the hold before the first edit, the effort report and coding activity work as in Claude Code, with `source: kiro`. Edit line counts come from Kiro's before/after copies of each edited file. Not on Kiro: token counts (Kiro records credits, not tokens), lines changed by shell commands, and showing the verdict line as a notice. As in Claude Code, the hold covers Kiro's file-edit tools, not files changed by a shell command.
+To roll it out to everyone, have your device-management tool (Jamf, Kandji, Intune) run the same command as each developer, with `LINEARB_API_TOKEN` set and `--observability --token`. Kiro's own Enterprise Management can distribute skills but not hooks or environment variables, so it can't install this on its own.
+
+On Kiro the prompt hook fetches the LinearB signals and hands the model only the figures, so the model never sees the token and Kiro's approve-for-me check has nothing to refuse. The first time the skill loads, Kiro may ask to allow it: choose **Always allow** once (Kiro's managed settings can't pre-approve it for an org). The grade, the hold before the first edit, the effort report and coding activity work as in Claude Code, with `source: kiro`. Reports name the signed-in Kiro account's email (`kiro-cli whoami`) as the contributor, ahead of git's. Edit line counts come from Kiro's before/after copies of each edited file. Not on Kiro: token counts (Kiro records credits, not tokens), lines changed by shell commands, and showing the verdict line as a notice. As in Claude Code, the hold covers Kiro's file-edit tools, not files changed by a shell command.
 
 ## What you'll see
 

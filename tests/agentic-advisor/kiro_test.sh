@@ -26,13 +26,16 @@ setup() {
   git -C "$REPO" remote add origin git@github.com:acme/widgets.git
   cat > "$T/bin/curl" <<STUB
 #!/usr/bin/env bash
+cat >> "$T/headers"   # the key header, before the payload lands
 while [ \$# -gt 0 ]; do
   case "\$1" in --data-binary) tmp="\$(mktemp "$T/payload.XXXXXX")"; cat "\${2#@}" > "\$tmp"; mv "\$tmp" "$T/curl/call.\${tmp##*.}"; shift ;; esac
   shift
 done
-cat >/dev/null
 STUB
   chmod +x "$T/bin/curl"
+  # Signed out of Kiro unless a test says otherwise, so the real kiro-cli never runs.
+  printf '#!/usr/bin/env bash\necho x >> "%s/whoami"\necho "{\\"account\\":null}"\n' "$T" > "$T/bin/kiro-cli"
+  chmod +x "$T/bin/kiro-cli"
   export PATH="$T/bin:$PATH"
   export LINEARB_API_TOKEN="test-token"
   unset LINEARB_TELEMETRY LINEARB_AGENTIC_ADVISOR_ENABLED LINEARB_BASELINE_HOLDOUT_PCT AGENTIC_ADVISOR_SOURCE
@@ -309,6 +312,159 @@ removed() {
     && [ ! -e "$XDG_CACHE_HOME/agentic-advisor/kiro" ]
 }
 check "install: --uninstall removes all of it" removed
+teardown
+
+setup
+first="$(LINEARB_API_TOKEN=saved-token "$PLUGIN/kiro/install.sh" --observability --token)"
+again="$("$PLUGIN/kiro/install.sh")"
+saved_message() { grep -q 'token saved' <<<"$first" && ! grep -q 'token saved' <<<"$again"; }
+check "install: says the token was saved only when --token saved it" saved_message
+tok="$KIRO_HOME/agentic-advisor/kiro/token"
+token_saved() {
+  [ "$(cat "$tok")" = saved-token ] && [ -n "$(find "$tok" -perm 600)" ] \
+    && [ "$(cat "$KIRO_HOME/agentic-advisor/kiro/modes")" = observability ]
+}
+check "install: --token saves the token privately, and an update keeps it" token_saved
+"$PLUGIN/kiro/install.sh" --uninstall >/dev/null
+check "install: --uninstall removes the saved token" test ! -e "$tok"
+teardown
+
+setup
+unknown_flag() {
+  ! "$PLUGIN/kiro/install.sh" --token=secret-value >/dev/null 2>"$T/err" && [ ! -e "$KIRO_HOME/agentic-advisor" ] && ! grep -q secret-value "$T/err" \
+    && ! "$PLUGIN/kiro/install.sh" --token secret-value >/dev/null 2>"$T/err" && ! grep -q secret-value "$T/err"
+}
+check "install: an unknown option installs nothing and never echoes a value" unknown_flag
+teardown
+
+setup
+LINEARB_API_TOKEN=saved-token "$PLUGIN/kiro/install.sh" --token >/dev/null
+unset LINEARB_API_TOKEN
+ADAPTER_SAVED="$ADAPTER"; ADAPTER="$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh"
+add_skill; add_say "$LOW"
+run report Stop
+await_calls 1
+ADAPTER="$ADAPTER_SAVED"
+saved_token_used() { [ "$(ncalls)" = 1 ]; }
+check "report: with no token in the shell, the one install.sh saved is used" saved_token_used
+teardown
+
+setup
+LINEARB_API_TOKEN=saved-token "$PLUGIN/kiro/install.sh" --token >/dev/null
+export LINEARB_API_TOKEN=env-token
+ADAPTER_SAVED="$ADAPTER"; ADAPTER="$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh"
+add_skill; add_say "$LOW"
+run report Stop
+await_calls 1
+ADAPTER="$ADAPTER_SAVED"
+env_token_wins() { grep -q 'env-token' "$T/headers" && ! grep -q 'saved-token' "$T/headers"; }
+check "report: a token exported in the shell wins over the saved one" env_token_wins
+teardown
+
+setup
+LINEARB_API_TOKEN=saved-token "$PLUGIN/kiro/install.sh" --token >/dev/null
+KSKILL="$KIRO_HOME/skills/agentic-advisor/SKILL.md"
+# shellcheck disable=SC2016  # markdown backticks, matched literally
+skill_takes_signals() {
+  grep -q '^## Signals on Kiro' "$KSKILL" && ! grep -q 'curl -fsS\|x-api-key\|^## Access\|^## Repo Resolution\|pm/issues' "$KSKILL" \
+    && grep -q 'curl -fsS' "$PLUGIN/skills/agentic-advisor/SKILL.md" && ! grep -q 'Signals on Kiro' "$PLUGIN/skills/agentic-advisor/SKILL.md" \
+    && sed -n 3p "$KSKILL" | grep -q "signals the plugin's Kiro hook adds" && ! sed -n 3p "$KSKILL" | grep -q 'curl\|TOKEN' \
+    && grep -q 'kiro/install.sh --token' "$KSKILL" && ! grep -q 'fetch that ticket\|rule in Access\|^## Error Handling' "$KSKILL"
+}
+check "skill: Kiro's copy takes its figures from the hook and never calls the API; Claude Code's is unchanged" skill_takes_signals
+
+# A LinearB stand-in: canned answers by URL, the key header kept.
+cat > "$T/bin/curl" <<STUB
+#!/usr/bin/env bash
+cat >> "$T/headers"; echo "\$*" >> "$T/args"
+for a in "\$@"; do case "\$a" in
+  */repositories) echo '[{"id":7,"name":"widgets","http_url":"https://github.com/acme/widgets.git"}]' ;;
+  */measurements) [ -n "\${EMPTY_M:-}" ] && echo '[]' && continue; echo '[{"metrics":[{"repository_id":7,"commit.activity.rework.rate":2.5,"pr.merged.without.review.count":0}]}]' ;;
+  */incidents/search) echo '{"items":[{"title":"db down","issued_at":"2026-12-01T00:00:00Z","ended_at":null}]}' ;;
+  */pm/issues*) echo '[{"provider_key":"ABC-123","title":"Parser bug","issue_type":"bug","attributes":{"labels":[{"name":"l1"},{"name":"l2"},{"name":"l3"},{"name":"l4"},{"name":"l5"},{"name":"security"}]}}]' ;;
+esac; done
+STUB
+SIG="$KIRO_HOME/agentic-advisor/kiro/signals.sh"
+signals_block() {
+  local o; o="$(env -u LINEARB_API_TOKEN "$SIG" "$REPO" "fix ABC-123")"
+  grep -q '"name":"widgets"' <<<"$o" && grep -q '"commit.activity.rework.rate":2.5' <<<"$o" && grep -q 'db down' <<<"$o" \
+    && grep -q 'Parser bug' <<<"$o" && grep -q '"security"' <<<"$o" && grep -q 'saved-token' "$T/headers" && ! grep -q 'saved-token' <<<"$o" && [ "${#o}" -lt 3000 ]
+}
+check "signals.sh: repo, rework, incidents and ticket (risk labels kept) with the saved token, never printing it, under Kiro's 3,000 characters" signals_block
+: > "$T/headers"
+env_wins() { LINEARB_API_TOKEN=env-token "$SIG" "$REPO" >/dev/null && grep -q 'x-api-key: env-token' "$T/headers" && ! grep -q saved-token "$T/headers"; }
+check "signals.sh: a token exported in the shell wins over the saved one" env_wins
+dormant() { EMPTY_M=1 "$SIG" "$REPO" | grep -q 'last 30 days: no activity'; }
+check "signals.sh: a successful empty measurements answer is no activity, not unavailable" dormant
+ADAPTER_SAVED="$ADAPTER"; ADAPTER="$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh"
+run trigger UserPromptSubmit ',"prompt":"fix ABC-123 in the parser"'
+prompt_signals() { [ "$rc" -eq 0 ] && grep -q 'agentic-advisor' <<<"$out" && grep -q '^LinearB signals' <<<"$out" && grep -q 'Parser bug' <<<"$out"; }
+check "prompt: Kiro's nudge comes with the LinearB figures from the hook" prompt_signals
+run trigger PreToolUse "$(edit src/app.py)"
+hold_signals() { [ "$rc" -eq 2 ] && grep -q '^LinearB signals' <<<"$err" && grep -q '"name":"widgets"' <<<"$err"; }
+check "hold: an edit held for the grade gets the LinearB figures too" hold_signals
+: > "$T/headers"
+run trigger PreToolUse "$(edit src/app.py)"
+hold_cached() { [ "$rc" -eq 2 ] && grep -q '"name":"widgets"' <<<"$err" && [ ! -s "$T/headers" ]; }
+check "hold: the figures are fetched once per session (the prompt's fetch is reused)" hold_cached
+OTHER="$T/other"; git init -q "$OTHER"; git -C "$OTHER" remote add origin https://github.com/acme/other.git; : > "$T/args"
+run trigger PreToolUse "$(edit src/app.py | sed "s#$REPO/src/app.py#$OTHER/x.py#")"
+hold_other_repo() { [ "$rc" -eq 2 ] && grep -q 'acme/other.git' "$T/args"; }
+check "hold: an edit in another repo gets that repo's figures" hold_other_repo
+: > "$T/headers"
+run trigger UserPromptSubmit ',"prompt":"what does this repo do?"'
+no_fetch() { [ -z "$out" ] && [ ! -s "$T/headers" ]; }
+check "prompt: no code task, no nudge and no LinearB call" no_fetch
+run trigger UserPromptSubmit ',"prompt":"now fix ABC-124 in the parser"'
+later_ticket() { [ "$rc" -eq 0 ] && grep -q '^LinearB signals' <<<"$out" && grep -q 'issue_keys=ABC-124' "$T/args"; }
+check "prompt: a later prompt naming another ticket gets its figures without a second nudge" later_ticket
+: > "$T/args"
+LINEARB_AGENTIC_ADVISOR_ENABLED=false run trigger UserPromptSubmit ',"prompt":"fix ABC-125"' "sess_offsession1"
+off_no_fetch() { [ -z "$out" ] && ! grep -q 'ABC-125' "$T/args"; }
+check "prompt: with the advisor off, a ticket in the prompt fetches nothing" off_no_fetch
+ADAPTER="$ADAPTER_SAVED"
+rm -f "$KIRO_HOME/agentic-advisor/kiro/token"
+no_token() { : > "$T/headers"; env -u LINEARB_API_TOKEN "$SIG" "$REPO" | grep -q 'unavailable: LINEARB_API_TOKEN not set' && [ ! -s "$T/headers" ]; }
+check "no token anywhere: no call, and the signals say so" no_token
+teardown
+
+setup
+cat > "$T/bin/kiro-cli" <<STUB
+#!/usr/bin/env bash
+echo x >> "$T/whoami"
+echo '{"accountType":"IamIdentityCenter","email":"dev@acme.example"}'
+echo Profile:
+STUB
+chmod +x "$T/bin/kiro-cli"
+add_skill; add_say "$LOW"
+add_edit src/app.py $'a\n' $'a\nb\n' e1
+export LINEARB_AGENTIC_ADVISOR_MODES=observability
+run report Stop
+await_calls 2
+add_edit src/b.py $'x\n' $'x\ny\n' e2
+run report Stop
+await_calls 3
+unset LINEARB_AGENTIC_ADVISOR_MODES
+kiro_identity() {
+  cat "$T"/curl/call.* | jq -se 'length >= 3 and all(.[]; .entity.contributor_email == "dev@acme.example" and .tags.identity_source == "kiro_account")' >/dev/null \
+    && [ "$(wc -l < "$T/whoami" | tr -d ' ')" = 1 ]
+}
+check "report: the signed-in Kiro account comes before git's email, asked once per session" kiro_identity
+teardown
+
+setup
+add_skill; add_say "$LOW"
+add_edit src/app.py $'a\n' $'a\nb\n' e1
+export LINEARB_AGENTIC_ADVISOR_MODES=observability
+run report Stop
+await_calls 2
+run report Stop
+unset LINEARB_AGENTIC_ADVISOR_MODES
+git_fallback() {
+  cat "$T"/curl/call.* | jq -se 'all(.[]; .entity.contributor_email == "dev@example.com" and .tags.identity_source == "git")' >/dev/null \
+    && [ "$(wc -l < "$T/whoami" | tr -d ' ')" = 1 ]
+}
+check "report: signed out of Kiro, git's email is used and Kiro is asked only once" git_fallback
 teardown
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

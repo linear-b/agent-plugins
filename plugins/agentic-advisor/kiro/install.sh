@@ -4,7 +4,9 @@
 #
 #   install.sh                  install or update
 #   install.sh --observability  also report coding activity (lines, edits, turns) from every session
+#   install.sh --token          save the LinearB API token for Kiro: $LINEARB_API_TOKEN, else asked for
 #   install.sh --uninstall      remove everything it installed
+# Flags combine, e.g. `install.sh --observability --token`.
 set -euo pipefail
 
 src="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)"   # this plugin's folder
@@ -13,7 +15,17 @@ dest="$kiro/agentic-advisor"
 skill="$kiro/skills/agentic-advisor"
 hooks="$kiro/hooks/agentic-advisor.json"
 
-if [ "${1:-}" = "--uninstall" ]; then
+observability=""; save_token=""; uninstall=""
+for arg in "$@"; do
+  case "$arg" in
+    --observability) observability=1 ;;
+    --token) save_token=1 ;;
+    --uninstall) uninstall=1 ;;
+    *) echo "Unknown option (use --observability, --token or --uninstall)" >&2; exit 1 ;;   # never echo it: may be a token
+  esac
+done
+
+if [ -n "$uninstall" ]; then
   rm -rf "$dest" "$skill" "${XDG_CACHE_HOME:-$HOME/.cache}/agentic-advisor/kiro"   # the rebuilt session copies
   rm -f "$hooks"
   echo "Removed Agentic Advisor from $kiro."
@@ -24,6 +36,16 @@ for cmd in jq git curl python3; do
   command -v "$cmd" >/dev/null 2>&1 || { echo "Agentic Advisor needs '$cmd' on PATH." >&2; exit 1; }
 done
 
+# The token comes from the environment or a hidden prompt, never the command line (process lists, history).
+token=""
+if [ -n "$save_token" ]; then
+  token="${LINEARB_API_TOKEN:-}"
+  if [ -z "$token" ] && { : </dev/tty; } 2>/dev/null; then   # empty answer keeps a saved token
+    printf 'LinearB API token: ' >/dev/tty; IFS= read -rs token </dev/tty || true; printf '\n' >/dev/tty
+  fi
+  [ -n "$token" ] || [ -s "$dest/kiro/token" ] || { echo "--token: set LINEARB_API_TOKEN or run it in a terminal to type the token." >&2; exit 1; }
+fi
+
 # The plugin's scripts, staged first so a failed copy leaves the old install in place.
 mkdir -p "$kiro/skills" "$kiro/hooks"
 rm -rf "$dest.new"
@@ -32,13 +54,36 @@ cp -R "$src/hooks" "$src/skills" "$src/kiro" "$dest.new/"
 cp "$src/.claude-plugin/plugin.json" "$dest.new/.claude-plugin/"   # the reporter reads the version from it
 # Kiro doesn't read Claude Code's managed settings, so the observability mode is saved with the scripts.
 # An update without the flag keeps the mode it was installed with.
-if [ "${1:-}" = "--observability" ]; then echo observability > "$dest.new/kiro/modes"
+if [ -n "$observability" ]; then echo observability > "$dest.new/kiro/modes"
 elif [ -f "$dest/kiro/modes" ]; then cp "$dest/kiro/modes" "$dest.new/kiro/modes"; fi
+# Same for the token, which Kiro has no settings file for: private to the user, kept across updates.
+if [ -n "$token" ]; then (umask 077; printf '%s\n' "$token" > "$dest.new/kiro/token")
+elif [ -f "$dest/kiro/token" ]; then (umask 077; cp "$dest/kiro/token" "$dest.new/kiro/token"); fi
 rm -rf "$dest"
 mv "$dest.new" "$dest"
 
 rm -rf "$skill"
 cp -R "$dest/skills/agentic-advisor" "$skill"
+# Kiro's copy of the skill takes its LinearB figures from the prompt hook (signals.sh), which holds the token:
+# Kiro's approve-for-me check refuses a skill that calls an API with one. Claude Code's copy is unchanged.
+awk -v ins="$dest/kiro/skill-signals.md" '
+  function rep(s, a, b,   i) { while ((i = index(s, a)) > 0) s = substr(s, 1, i - 1) b substr(s, i + length(a)); return s }
+  /^## Access/ { while ((getline l < ins) > 0) print l; skip = 1; next }
+  /^## Repo Resolution/ { skip = 1; next }
+  /^## Error Handling/ { exit }   # API failure cases: Signals on Kiro covers them
+  /^## (Before Gathering|Effort Level)/ { skip = 0 }
+  skip { next }
+  /^```bash$/ { buf = $0; inblock = 1; next }
+  inblock { buf = buf "\n" $0; if ($0 == "```") { inblock = 0; if (buf !~ /pm\/issues/) print buf }; next }
+  {
+    $0 = rep($0, "directly via curl with a LINEARB_API_TOKEN (no MCP connector needed); degrades to MEDIUM effort when the token is missing or the API is unavailable", "from the signals the plugin'"'"'s Kiro hook adds to the context; degrades to MEDIUM effort when they are unavailable")
+    $0 = rep($0, "the token rule in Access applies", "the token rule in Signals on Kiro applies")
+    $0 = rep($0, "fetch that ticket from LinearB'"'"'s PM data", "use that ticket from the signals block (LinearB'"'"'s PM data)")
+    print
+  }
+' "$dest/skills/agentic-advisor/SKILL.md" > "$skill/SKILL.md"
+# The hook's nudge names the bundled copy: make it Kiro's too, so no copy that calls the API is left.
+cp "$skill/SKILL.md" "$dest/skills/agentic-advisor/SKILL.md"
 
 # Global hooks (V3). PreToolUse matches every tool: the adapter drops the ones that don't matter.
 run="$(printf '%q' "$dest/kiro/kiro-hook.sh")"   # Kiro runs the command through a shell
@@ -53,5 +98,7 @@ mv "$hooks.new" "$hooks"
 version="$(jq -r '.version // "?"' "$dest/.claude-plugin/plugin.json")"
 echo "Installed Agentic Advisor $version for Kiro CLI in $kiro."
 [ -f "$dest/kiro/modes" ] && echo "Coding observability is on."
-[ -n "${LINEARB_API_TOKEN:-}" ] || echo "Next: export LINEARB_API_TOKEN in the shell you start kiro-cli from."
+[ -n "$token" ] && echo "LinearB API token saved."
+[ -f "$dest/kiro/token" ] || [ -n "${LINEARB_API_TOKEN:-}" ] \
+  || echo "Next: run it again with --token, or export LINEARB_API_TOKEN in the shell you start kiro-cli from."
 echo "Start Kiro with the V3 engine (kiro-cli --v3) so the hooks load."

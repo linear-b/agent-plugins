@@ -66,7 +66,20 @@ payload="$(jq -c --arg t "$tool" --arg tp "$transcript" '
 if [ "$1" = "report" ]; then
   # Kiro doesn't read Claude Code's managed settings: install.sh --observability saves the mode here.
   [ -n "${LINEARB_AGENTIC_ADVISOR_MODES:-}" ] || LINEARB_AGENTIC_ADVISOR_MODES="$(cat "$here/modes" 2>/dev/null)"
-  export LINEARB_AGENTIC_ADVISOR_MODES AGENTIC_ADVISOR_SOURCE=kiro
+  # Likewise the token from install.sh --token; one exported in the shell still wins.
+  [ -n "${LINEARB_API_TOKEN:-}" ] || LINEARB_API_TOKEN="$(cat "$here/token" 2>/dev/null)"
+  # The signed-in Kiro account (IAM Identity Center or Builder ID): the reports' email, ahead of git's.
+  # kiro-cli takes ~1s, so it's asked once per session (a miss is remembered too), and only if a report can go out.
+  email=""; ef="$dir/$sid.email"
+  if [ -n "$out" ] && [ -n "$LINEARB_API_TOKEN" ] && safe_file "$ef"; then
+    if [ -e "$ef" ]; then email="$(cat "$ef" 2>/dev/null)"
+    elif command -v kiro-cli >/dev/null 2>&1; then
+      email="$(kiro-cli whoami --format json 2>/dev/null | head -1 | jq -r '.email // empty' 2>/dev/null)"
+      case "$email" in *@*) ;; *) email="" ;; esac
+      (umask 077; printf '%s' "$email" > "$ef")
+    fi
+  fi
+  export LINEARB_AGENTIC_ADVISOR_MODES LINEARB_API_TOKEN AGENTIC_ADVISOR_SOURCE=kiro AGENTIC_ADVISOR_ACCOUNT_EMAIL="$email"
   bash "$target" <<<"$payload" >/dev/null 2>&1
   bash "$here/../hooks/agentic-advisor-activity.sh" <<<"$payload" >/dev/null 2>&1
   # The rebuilt copies hold prompts and code: drop them when the session ends, and any left behind after a week.
@@ -75,13 +88,36 @@ if [ "$1" = "report" ]; then
   exit 0
 fi
 
-out="$(bash "$target" <<<"$payload" 2>/dev/null)"
+# The LinearB figures for this repo: the hook holds the token, never the model. A prompt fetches them
+# (its ticket may differ) and saves them for this session's holds.
+signals() { # $1 = fetch|cached, $2 = prompt
+  local cwd sf fp at r; cwd="$(jq -r '.cwd // "."' <<<"$input" 2>/dev/null)"; at="$cwd"
+  # A held edit is graded for the edited file's repo, which may not be the session's.
+  fp="$(jq -r '.tool_input.file_path // empty' <<<"$payload" 2>/dev/null)"
+  if [ -n "$fp" ]; then case "$fp" in /*) at="$(dirname "$fp")" ;; *) at="$(dirname "$cwd/$fp")" ;; esac; fi
+  r="$(git -C "$at" rev-parse --show-toplevel 2>/dev/null)" && cwd="$r"
+  sf="$dir/$sid.signals.$(printf '%s' "$cwd" | cksum | cut -d' ' -f1)"
+  if [ "$1" = cached ] && [ -n "$out" ] && safe_file "$sf" && [ -s "$sf" ]; then cat "$sf"; return; fi
+  bash "$here/signals.sh" "$cwd" "${2:-}" 2>/dev/null | { if [ -n "$out" ] && safe_file "$sf"; then (umask 077; tee "$sf"); else cat; fi; }
+}
+res="$(bash "$target" <<<"$payload" 2>/dev/null)"
 # A hold becomes Kiro's block: the reason goes to the model on stderr.
-reason="$(jq -r 'select(.hookSpecificOutput.permissionDecision? == "deny") | .hookSpecificOutput.permissionDecisionReason // empty' <<<"$out" 2>/dev/null)"
+reason="$(jq -r 'select(.hookSpecificOutput.permissionDecision? == "deny") | .hookSpecificOutput.permissionDecisionReason // empty' <<<"$res" 2>/dev/null)"
 if [ -n "$reason" ]; then
   printf '%s\n' "$reason" >&2
+  # A hold that comes before any prompt nudge (no code-task words) still gets the figures to grade from.
+  printf '\n' >&2; signals cached >&2
   exit 2
 fi
 # Kiro adds a prompt hook's stdout to the model's context; its other hooks have no context channel.
-[ "$event" = "UserPromptSubmit" ] && jq -r '.hookSpecificOutput.additionalContext // empty' <<<"$out" 2>/dev/null
+if [ "$event" = "UserPromptSubmit" ]; then
+  ctx="$(jq -r '.hookSpecificOutput.additionalContext // empty' <<<"$res" 2>/dev/null)"
+  prompt="$(jq -r '.prompt // empty' <<<"$input")"
+  # The nudge comes once per session; a later prompt naming a ticket still gets that ticket's figures,
+  # but only if this session was nudged (saved figures): off and baseline sessions never are.
+  [ -n "$ctx" ] || { grep -qE '[A-Z][A-Z0-9]+-[0-9]+' <<<"$prompt" && [ -n "$sid" ] && compgen -G "$dir/$sid.signals.*" >/dev/null; } || exit 0
+  [ -z "$ctx" ] || printf '%s\n\n' "$ctx"
+  # With the nudge, the LinearB figures themselves: the hook holds the token, so the model never does.
+  signals fetch "$prompt"
+fi
 exit 0
