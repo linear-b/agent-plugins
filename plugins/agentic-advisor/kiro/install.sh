@@ -84,6 +84,8 @@ awk -v ins="$dest/kiro/skill-signals.md" '
     print
   }
 ' "$dest/skills/agentic-advisor/SKILL.md" > "$skill/SKILL.md"
+# The hook's nudge names the bundled copy: make it Kiro's too, so no copy that calls the API is left.
+cp "$skill/SKILL.md" "$dest/skills/agentic-advisor/SKILL.md"
 
 # Global hooks (V3). PreToolUse matches every tool: the adapter drops the ones that don't matter.
 run="$(printf '%q' "$dest/kiro/kiro-hook.sh")"   # Kiro runs the command through a shell
