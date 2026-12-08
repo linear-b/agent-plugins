@@ -112,9 +112,11 @@ fi
 # Kiro adds a prompt hook's stdout to the model's context; its other hooks have no context channel.
 if [ "$event" = "UserPromptSubmit" ]; then
   ctx="$(jq -r '.hookSpecificOutput.additionalContext // empty' <<<"$res" 2>/dev/null)"
-  [ -n "$ctx" ] || exit 0
-  printf '%s\n\n' "$ctx"
+  prompt="$(jq -r '.prompt // empty' <<<"$input")"
+  # The nudge comes once per session; a later prompt naming a ticket still gets that ticket's figures.
+  [ -n "$ctx" ] || grep -qE '[A-Z][A-Z0-9]+-[0-9]+' <<<"$prompt" || exit 0
+  [ -z "$ctx" ] || printf '%s\n\n' "$ctx"
   # With the nudge, the LinearB figures themselves: the hook holds the token, so the model never does.
-  signals fetch "$(jq -r '.prompt // empty' <<<"$input")"
+  signals fetch "$prompt"
 fi
 exit 0

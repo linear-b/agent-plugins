@@ -67,7 +67,8 @@ lines+=("org incidents (newest 50 searched): ${inc:-unavailable}")
 if [ -n "$key" ]; then
   t="$(jq -c '.[0] // empty | {key: .provider_key, title: (.title // "" | .[:100]), type: .issue_type, state: .issue_state,
     priority: ([.attributes.fields[]? | select(.id=="priority") | .value[0]][0]),
-    points: .properties.story_points, labels: [.attributes.labels[]?.name | .[:30]][:5]}' "$tmp/ticket" 2>/dev/null)"
+    points: .properties.story_points, labels: ([.attributes.labels[]?.name | .[:30]]
+      | map(select(test("security|incident|hotfix|migration|breaking"; "i"))) + map(select(test("security|incident|hotfix|migration|breaking"; "i") | not)))[:5]}' "$tmp/ticket" 2>/dev/null)"
   lines+=("ticket $key: ${t:-not found or unavailable}")
 fi
 say "$(printf '%s\n' "${lines[@]}")"

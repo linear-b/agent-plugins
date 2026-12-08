@@ -381,16 +381,16 @@ for a in "\$@"; do case "\$a" in
   */repositories) echo '[{"id":7,"name":"widgets","http_url":"https://github.com/acme/widgets.git"}]' ;;
   */measurements) [ -n "\${EMPTY_M:-}" ] && echo '[]' && continue; echo '[{"metrics":[{"repository_id":7,"commit.activity.rework.rate":2.5,"pr.merged.without.review.count":0}]}]' ;;
   */incidents/search) echo '{"items":[{"title":"db down","issued_at":"2026-12-01T00:00:00Z","ended_at":null}]}' ;;
-  */pm/issues*) echo '[{"provider_key":"ABC-123","title":"Parser bug","issue_type":"bug"}]' ;;
+  */pm/issues*) echo '[{"provider_key":"ABC-123","title":"Parser bug","issue_type":"bug","attributes":{"labels":[{"name":"l1"},{"name":"l2"},{"name":"l3"},{"name":"l4"},{"name":"l5"},{"name":"security"}]}}]' ;;
 esac; done
 STUB
 SIG="$KIRO_HOME/agentic-advisor/kiro/signals.sh"
 signals_block() {
   local o; o="$(env -u LINEARB_API_TOKEN "$SIG" "$REPO" "fix ABC-123")"
   grep -q '"name":"widgets"' <<<"$o" && grep -q '"commit.activity.rework.rate":2.5' <<<"$o" && grep -q 'db down' <<<"$o" \
-    && grep -q 'Parser bug' <<<"$o" && grep -q 'saved-token' "$T/headers" && ! grep -q 'saved-token' <<<"$o" && [ "${#o}" -lt 3000 ]
+    && grep -q 'Parser bug' <<<"$o" && grep -q '"security"' <<<"$o" && grep -q 'saved-token' "$T/headers" && ! grep -q 'saved-token' <<<"$o" && [ "${#o}" -lt 3000 ]
 }
-check "signals.sh: repo, rework, incidents and ticket with the saved token, never printing it, under Kiro's 3,000 characters" signals_block
+check "signals.sh: repo, rework, incidents and ticket (risk labels kept) with the saved token, never printing it, under Kiro's 3,000 characters" signals_block
 : > "$T/headers"
 env_wins() { LINEARB_API_TOKEN=env-token "$SIG" "$REPO" >/dev/null && grep -q 'x-api-key: env-token' "$T/headers" && ! grep -q saved-token "$T/headers"; }
 check "signals.sh: a token exported in the shell wins over the saved one" env_wins
@@ -415,6 +415,9 @@ check "hold: an edit in another repo gets that repo's figures" hold_other_repo
 run trigger UserPromptSubmit ',"prompt":"what does this repo do?"'
 no_fetch() { [ -z "$out" ] && [ ! -s "$T/headers" ]; }
 check "prompt: no code task, no nudge and no LinearB call" no_fetch
+run trigger UserPromptSubmit ',"prompt":"now fix ABC-124 in the parser"'
+later_ticket() { [ "$rc" -eq 0 ] && grep -q '^LinearB signals' <<<"$out" && grep -q 'issue_keys=ABC-124' "$T/args"; }
+check "prompt: a later prompt naming another ticket gets its figures without a second nudge" later_ticket
 ADAPTER="$ADAPTER_SAVED"
 rm -f "$KIRO_HOME/agentic-advisor/kiro/token"
 no_token() { : > "$T/headers"; env -u LINEARB_API_TOKEN "$SIG" "$REPO" | grep -q 'unavailable: LINEARB_API_TOKEN not set' && [ ! -s "$T/headers" ]; }

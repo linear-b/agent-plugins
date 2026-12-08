@@ -40,7 +40,7 @@ done
 token=""
 if [ -n "$save_token" ]; then
   token="${LINEARB_API_TOKEN:-}"
-  if [ -z "$token" ] && [ ! -s "$dest/kiro/token" ] && { : </dev/tty; } 2>/dev/null; then
+  if [ -z "$token" ] && { : </dev/tty; } 2>/dev/null; then   # empty answer keeps a saved token
     printf 'LinearB API token: ' >/dev/tty; IFS= read -rs token </dev/tty || true; printf '\n' >/dev/tty
   fi
   [ -n "$token" ] || [ -s "$dest/kiro/token" ] || { echo "--token: set LINEARB_API_TOKEN or run it in a terminal to type the token." >&2; exit 1; }
