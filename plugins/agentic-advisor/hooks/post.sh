@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Fire-and-forget POST to the reported-metrics API, shared by the hooks (sourced, not run).
+# POST to the reported-metrics API, shared by the hooks (sourced, not run): detached, unless AGENTIC_ADVISOR_POST_WAIT is set.
 # Expects $token, $REPORT_URL, $API_URL, $marker_dir, $event, and dbg/redact from log.sh.
 # shellcheck disable=SC2154  # those globals are set by the hook that sources this file
 
