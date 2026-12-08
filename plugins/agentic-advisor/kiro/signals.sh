@@ -49,23 +49,25 @@ id="$(jq -r '.id // empty' <<<"$repo" 2>/dev/null)"
 lines=()
 if [ -n "$id" ]; then
   before="$(date -u +%F)"; after="$(date -u -v-30d +%F 2>/dev/null || date -u -d '30 days ago' +%F)"
-  m="$(api -m 3 -X POST "$lb/api/v2/measurements" -d '{"group_by":"repository","repository_ids":['"$id"'],
-    "requested_metrics":[{"name":"commit.activity.rework.rate"},{"name":"pr.merged.without.review.count"}],
-    "time_ranges":[{"after":"'"$after"'","before":"'"$before"'"}]}' 2>/dev/null \
-    | jq -c --argjson id "$id" '[.[0].metrics[]? | select(.repository_id == $id)] | .[0] // empty' 2>/dev/null)"
   lines+=("repo: $repo")
-  if [ -n "$m" ]; then lines+=("last 30 days: $m"); else lines+=("last 30 days: unavailable or no activity (a failed call is not a calm repo)"); fi
+  if api -m 3 -X POST "$lb/api/v2/measurements" -d '{"group_by":"repository","repository_ids":['"$id"'],
+    "requested_metrics":[{"name":"commit.activity.rework.rate"},{"name":"pr.merged.without.review.count"}],
+    "time_ranges":[{"after":"'"$after"'","before":"'"$before"'"}]}' > "$tmp/m" 2>/dev/null; then
+    m="$(jq -c --argjson id "$id" '[.[0].metrics[]? | select(.repository_id == $id)] | .[0] // empty' "$tmp/m" 2>/dev/null)"
+    lines+=("last 30 days: ${m:-no activity in the window (dormant)}")
+  else lines+=("last 30 days: unavailable (call failed; not a calm repo)"); fi
 elif [ -s "$tmp/repo" ]; then lines+=("repo: not found in LinearB ($url)")
 else lines+=("repo: unavailable (call failed)"); fi
 # Compact: Kiro files hook output over 3,000 characters away instead of showing it.
 since="$(date -u -v-30d +%FT%TZ 2>/dev/null || date -u -d '30 days ago' +%FT%TZ)"
-inc="$(jq -c --arg s "$since" '[.items[]?] | {open: [.[] | select(.ended_at == null) | {title: (.title // "" | .[:60]), issued_at: (.issued_at // "" | .[:10])}][:8],
+inc="$(jq -c --arg s "$since" '[.items[]?] | {open_or_last_30d: [.[] | select(.ended_at == null or (.issued_at // "") >= $s)
+  | {title: (.title // "" | .[:60]), issued_at: (.issued_at // "" | .[:10]), open: (.ended_at == null)}][:8],
   issued_last_30d: [.[] | select((.issued_at // "") >= $s)] | length}' "$tmp/inc" 2>/dev/null)"
 lines+=("org incidents (newest 50 searched): ${inc:-unavailable}")
 if [ -n "$key" ]; then
-  t="$(jq -c '.[0] // empty | {key: .provider_key, title, type: .issue_type, state: .issue_state,
+  t="$(jq -c '.[0] // empty | {key: .provider_key, title: (.title // "" | .[:100]), type: .issue_type, state: .issue_state,
     priority: ([.attributes.fields[]? | select(.id=="priority") | .value[0]][0]),
-    points: .properties.story_points, labels: [.attributes.labels[]?.name]}' "$tmp/ticket" 2>/dev/null)"
+    points: .properties.story_points, labels: [.attributes.labels[]?.name | .[:30]][:5]}' "$tmp/ticket" 2>/dev/null)"
   lines+=("ticket $key: ${t:-not found or unavailable}")
 fi
 say "$(printf '%s\n' "${lines[@]}")"

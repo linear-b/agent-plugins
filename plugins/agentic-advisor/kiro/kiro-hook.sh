@@ -91,7 +91,11 @@ fi
 # The LinearB figures for this repo: the hook holds the token, never the model. A prompt fetches them
 # (its ticket may differ) and saves them for this session's holds.
 signals() { # $1 = fetch|cached, $2 = prompt
-  local cwd sf; cwd="$(jq -r '.cwd // "."' <<<"$input" 2>/dev/null)"
+  local cwd sf fp at r; cwd="$(jq -r '.cwd // "."' <<<"$input" 2>/dev/null)"; at="$cwd"
+  # A held edit is graded for the edited file's repo, which may not be the session's.
+  fp="$(jq -r '.tool_input.file_path // empty' <<<"$payload" 2>/dev/null)"
+  if [ -n "$fp" ]; then case "$fp" in /*) at="$(dirname "$fp")" ;; *) at="$(dirname "$cwd/$fp")" ;; esac; fi
+  r="$(git -C "$at" rev-parse --show-toplevel 2>/dev/null)" && cwd="$r"
   sf="$dir/$sid.signals.$(printf '%s' "$cwd" | cksum | cut -d' ' -f1)"
   if [ "$1" = cached ] && [ -n "$out" ] && safe_file "$sf" && [ -s "$sf" ]; then cat "$sf"; return; fi
   bash "$here/signals.sh" "$cwd" "${2:-}" 2>/dev/null | { if [ -n "$out" ] && safe_file "$sf"; then (umask 077; tee "$sf"); else cat; fi; }

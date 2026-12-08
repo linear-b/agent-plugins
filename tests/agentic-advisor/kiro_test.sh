@@ -376,10 +376,10 @@ check "skill: Kiro's copy takes its figures from the hook and never calls the AP
 # A LinearB stand-in: canned answers by URL, the key header kept.
 cat > "$T/bin/curl" <<STUB
 #!/usr/bin/env bash
-cat >> "$T/headers"
+cat >> "$T/headers"; echo "\$*" >> "$T/args"
 for a in "\$@"; do case "\$a" in
   */repositories) echo '[{"id":7,"name":"widgets","http_url":"https://github.com/acme/widgets.git"}]' ;;
-  */measurements) echo '[{"metrics":[{"repository_id":7,"commit.activity.rework.rate":2.5,"pr.merged.without.review.count":0}]}]' ;;
+  */measurements) [ -n "\${EMPTY_M:-}" ] && echo '[]' && continue; echo '[{"metrics":[{"repository_id":7,"commit.activity.rework.rate":2.5,"pr.merged.without.review.count":0}]}]' ;;
   */incidents/search) echo '{"items":[{"title":"db down","issued_at":"2026-12-01T00:00:00Z","ended_at":null}]}' ;;
   */pm/issues*) echo '[{"provider_key":"ABC-123","title":"Parser bug","issue_type":"bug"}]' ;;
 esac; done
@@ -394,6 +394,8 @@ check "signals.sh: repo, rework, incidents and ticket with the saved token, neve
 : > "$T/headers"
 env_wins() { LINEARB_API_TOKEN=env-token "$SIG" "$REPO" >/dev/null && grep -q 'x-api-key: env-token' "$T/headers" && ! grep -q saved-token "$T/headers"; }
 check "signals.sh: a token exported in the shell wins over the saved one" env_wins
+dormant() { EMPTY_M=1 "$SIG" "$REPO" | grep -q 'last 30 days: no activity'; }
+check "signals.sh: a successful empty measurements answer is no activity, not unavailable" dormant
 ADAPTER_SAVED="$ADAPTER"; ADAPTER="$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh"
 run trigger UserPromptSubmit ',"prompt":"fix ABC-123 in the parser"'
 prompt_signals() { [ "$rc" -eq 0 ] && grep -q 'agentic-advisor' <<<"$out" && grep -q '^LinearB signals' <<<"$out" && grep -q 'Parser bug' <<<"$out"; }
@@ -405,6 +407,10 @@ check "hold: an edit held for the grade gets the LinearB figures too" hold_signa
 run trigger PreToolUse "$(edit src/app.py)"
 hold_cached() { [ "$rc" -eq 2 ] && grep -q '"name":"widgets"' <<<"$err" && [ ! -s "$T/headers" ]; }
 check "hold: the figures are fetched once per session (the prompt's fetch is reused)" hold_cached
+OTHER="$T/other"; git init -q "$OTHER"; git -C "$OTHER" remote add origin https://github.com/acme/other.git; : > "$T/args"
+run trigger PreToolUse "$(edit src/app.py | sed "s#$REPO/src/app.py#$OTHER/x.py#")"
+hold_other_repo() { [ "$rc" -eq 2 ] && grep -q 'acme/other.git' "$T/args"; }
+check "hold: an edit in another repo gets that repo's figures" hold_other_repo
 : > "$T/headers"
 run trigger UserPromptSubmit ',"prompt":"what does this repo do?"'
 no_fetch() { [ -z "$out" ] && [ ! -s "$T/headers" ]; }
