@@ -27,6 +27,7 @@ setup() {
   cat > "$T/bin/curl" <<STUB
 #!/usr/bin/env bash
 cat >> "$T/headers"   # the key header, before the payload lands
+sleep "\${CURL_DELAY:-0}"   # a slow network
 while [ \$# -gt 0 ]; do
   case "\$1" in --data-binary) tmp="\$(mktemp "$T/payload.XXXXXX")"; cat "\${2#@}" > "\$tmp"; mv "\$tmp" "$T/curl/call.\${tmp##*.}"; shift ;; esac
   shift
@@ -38,7 +39,7 @@ STUB
   chmod +x "$T/bin/kiro-cli"
   export PATH="$T/bin:$PATH"
   export LINEARB_API_TOKEN="test-token"
-  unset LINEARB_TELEMETRY LINEARB_AGENTIC_ADVISOR_ENABLED LINEARB_BASELINE_HOLDOUT_PCT AGENTIC_ADVISOR_SOURCE
+  unset LINEARB_TELEMETRY LINEARB_AGENTIC_ADVISOR_MODES LINEARB_AGENTIC_ADVISOR_ENABLED LINEARB_BASELINE_HOLDOUT_PCT AGENTIC_ADVISOR_SOURCE
 }
 teardown() { rm -rf "$T" 2>/dev/null || { sleep 0.5; rm -rf "$T"; }; }   # a backgrounded post may still be writing
 
@@ -145,6 +146,13 @@ run report Stop
 await_calls 1
 from_kiro() { [ "$(ncalls)" = 1 ] && cat "$T"/curl/call.* | jq -e '.source == "kiro" and .tags.effort_level == "LOW"' >/dev/null; }
 check "report: the verdict is reported once, tagged as coming from Kiro" from_kiro
+teardown
+
+# Kiro kills what a hook leaves running once it exits, so the send must finish before the hook returns.
+setup
+add_skill; add_say "$LOW"
+CURL_DELAY=1 run report Stop
+check "report: the send finishes before the hook returns" from_kiro
 teardown
 
 setup

@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.8.1] - 2026-12-08
+
+### Fixed
+
+- Kiro: reports are sent before the hook returns. Kiro kills what a hook leaves running when it exits, so a report sent in the background could be lost when a session ended right after the last turn, and the end-of-session hook's reports almost always were.
+
 ## [1.8.0] - 2026-12-07
 
 ### Added
