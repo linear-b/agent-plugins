@@ -66,19 +66,23 @@ mv "$dest.new" "$dest"
 
 rm -rf "$skill"
 cp -R "$dest/skills/agentic-advisor" "$skill"
-# Kiro's copy of the skill calls the API through lb-api.sh, which adds the token itself: Kiro refuses
-# a command that reads the saved token file. Claude Code's copy is unchanged.
-LBAPI_PATH="$(printf '%q' "$dest/kiro/lb-api.sh")" awk '
+# Kiro's copy of the skill takes its LinearB figures from the prompt hook (signals.sh), which holds the token:
+# Kiro's approve-for-me check refuses a skill that calls an API with one. Claude Code's copy is unchanged.
+awk -v ins="$dest/kiro/skill-signals.md" '
   function rep(s, a, b,   i) { while ((i = index(s, a)) > 0) s = substr(s, 1, i - 1) b substr(s, i + length(a)); return s }
+  /^## Access/ { while ((getline l < ins) > 0) print l; skip = 1; next }
+  /^## Repo Resolution/ { skip = 1; next }
+  /^## (Before Gathering|Effort Level)/ { skip = 0 }
+  skip { next }
+  /^```bash$/ { buf = $0; inblock = 1; next }
+  inblock { buf = buf "\n" $0; if ($0 == "```") { inblock = 0; if (buf !~ /pm\/issues/) print buf }; next }
   {
+    $0 = rep($0, "directly via curl with a LINEARB_API_TOKEN (no MCP connector needed); degrades to MEDIUM effort when the token is missing or the API is unavailable", "from the signals the plugin'"'"'s Kiro hook adds to the context; degrades to MEDIUM effort when they are unavailable")
     sub(/add `LINEARB_API_TOKEN` to `~\/\.claude\/settings\.json` under `env` and restart Claude Code/, "run the plugin'"'"'s `kiro/install.sh --token` again")
-    $0 = rep($0, "if `LINEARB_API_TOKEN` is empty", "if `\"$LBAPI\" --check` prints `token=unset`")
-    $0 = rep($0, " \"${AUTH[@]}\" <<<\"x-api-key: ${LINEARB_API_TOKEN}\"", "")
-    $0 = rep($0, "curl -fsS ", "\"$LBAPI\" ")
-    $0 = rep($0, "The token is fed to `curl` on stdin (`-H @-` plus `<<<\"x-api-key: …\"` on each call), never as an argument, so it can'"'"'t show up in process listings:", "Every call goes through `\"$LBAPI\"`, which adds the token itself: never read the token or its file.")
+    $0 = rep($0, "the token rule in Access applies", "the token rule in Signals on Kiro applies")
+    $0 = rep($0, "fetch that ticket from LinearB'"'"'s PM data", "use that ticket from the signals block (LinearB'"'"'s PM data)")
     print
   }
-  /^AUTH=\(-H @- / && !done { print "LBAPI=" ENVIRON["LBAPI_PATH"] "   # adds the token (env, else install.sh --token) itself; never read the token file"; done = 1 }
 ' "$dest/skills/agentic-advisor/SKILL.md" > "$skill/SKILL.md"
 
 # Global hooks (V3). PreToolUse matches every tool: the adapter drops the ones that don't matter.

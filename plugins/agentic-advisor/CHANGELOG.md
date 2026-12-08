@@ -4,7 +4,7 @@
 
 ### Added
 
-- Kiro: `install.sh --token` saves the LinearB API token for Kiro, taken from `LINEARB_API_TOKEN` or typed at a hidden prompt, never from the command line. The hooks read it when the shell has no `LINEARB_API_TOKEN`, and Kiro's copy of the skill calls the LinearB API through `kiro/lb-api.sh`, which adds the token itself (Kiro refuses a command that reads a token file), so a device-management tool can install it for every developer with one command. Flags now combine (`--observability --token`), and an update keeps the saved token.
+- Kiro: `install.sh --token` saves the LinearB API token for Kiro, taken from `LINEARB_API_TOKEN` or typed at a hidden prompt, never from the command line. The hooks read it when the shell has no `LINEARB_API_TOKEN`, and on Kiro the prompt hook fetches the skill's LinearB signals itself and adds them to the context, so the model never handles the token (Kiro's approve-for-me check refuses a skill that calls an API with one), so a device-management tool can install it for every developer with one command. Flags now combine (`--observability --token`), and an update keeps the saved token.
 - Kiro: reports carry the signed-in Kiro account's email (IAM Identity Center or Builder ID, from `kiro-cli whoami`) as the contributor, ahead of git's `user.email`, with `identity_source: kiro_account`.
 
 ## [1.7.0] - 2026-12-07

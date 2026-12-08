@@ -96,5 +96,11 @@ if [ -n "$reason" ]; then
   exit 2
 fi
 # Kiro adds a prompt hook's stdout to the model's context; its other hooks have no context channel.
-[ "$event" = "UserPromptSubmit" ] && jq -r '.hookSpecificOutput.additionalContext // empty' <<<"$out" 2>/dev/null
+if [ "$event" = "UserPromptSubmit" ]; then
+  ctx="$(jq -r '.hookSpecificOutput.additionalContext // empty' <<<"$out" 2>/dev/null)"
+  [ -n "$ctx" ] || exit 0
+  printf '%s\n\n' "$ctx"
+  # With the nudge, the LinearB figures themselves: the hook holds the token, so the model never does.
+  bash "$here/signals.sh" "$(jq -r '.cwd // "."' <<<"$input")" "$(jq -r '.prompt // empty' <<<"$input")" 2>/dev/null
+fi
 exit 0
