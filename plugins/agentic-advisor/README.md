@@ -20,7 +20,7 @@ Then add `LINEARB_API_TOKEN` to `~/.claude/settings.json` under `env` (see [Setu
 Kiro has no plugin marketplace that carries hooks, so a script installs the skill and its hooks into `~/.kiro`:
 
 ```
-git clone --depth 1 https://github.com/linear-b/agent-plugins.git
+git clone https://github.com/linear-b/agent-plugins.git
 agent-plugins/plugins/agentic-advisor/kiro/install.sh --token
 ```
 
