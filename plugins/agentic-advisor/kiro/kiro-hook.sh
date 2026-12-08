@@ -79,7 +79,8 @@ if [ "$1" = "report" ]; then
       (umask 077; printf '%s' "$email" > "$ef")
     fi
   fi
-  export LINEARB_AGENTIC_ADVISOR_MODES LINEARB_API_TOKEN AGENTIC_ADVISOR_SOURCE=kiro AGENTIC_ADVISOR_ACCOUNT_EMAIL="$email"
+  # Kiro kills what a hook leaves running once Kiro exits: send the reports before returning.
+  export LINEARB_AGENTIC_ADVISOR_MODES LINEARB_API_TOKEN AGENTIC_ADVISOR_SOURCE=kiro AGENTIC_ADVISOR_ACCOUNT_EMAIL="$email" AGENTIC_ADVISOR_POST_WAIT=1
   bash "$target" <<<"$payload" >/dev/null 2>&1
   bash "$here/../hooks/agentic-advisor-activity.sh" <<<"$payload" >/dev/null 2>&1
   # The rebuilt copies hold prompts and code: drop them when the session ends, and any left behind after a week.

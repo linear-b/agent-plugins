@@ -25,11 +25,14 @@ setup() {
   cat > "$T/bin/curl" <<STUB
 #!/usr/bin/env bash
 while [ \$# -gt 0 ]; do
-  # Write then rename, so await_calls never sees a half-written payload.
-  case "\$1" in --data-binary) tmp="\$(mktemp "$T/payload.XXXXXX")"; cat "\${2#@}" > "\$tmp"; mv "\$tmp" "$T/curl/call.\${tmp##*.}"; shift ;; esac
+  case "\$1" in --data-binary) data="\${2#@}"; shift ;; esac
   shift
 done
 cat >/dev/null
+sleep "\${CURL_DELAY:-0}"   # a slow network
+# Write then rename, so await_calls never sees a half-written payload.
+[ -n "\${data:-}" ] && { tmp="\$(mktemp "$T/payload.XXXXXX")"; cat "\$data" > "\$tmp"; mv "\$tmp" "$T/curl/call.\${tmp##*.}"; }
+exit 0
 STUB
   chmod +x "$T/bin/curl"
   export PATH="$T/bin:$PATH"
@@ -281,6 +284,16 @@ add_skill_read; add_verdict
 run "$REPORT" Stop
 await_calls 1
 check "report: a grade made via the SKILL.md fallback is reported" one_decision
+teardown
+
+# Claude Code doesn't wait for hooks' leftovers, so its sends stay in the background.
+setup
+add_skill; add_verdict
+# Not run(): its $(...) would wait for the detached send, which holds the hook's stdout.
+payload Stop | CURL_DELAY=1 "$REPORT" >/dev/null; rc=$?
+check "report: Claude Code's send doesn't hold up the hook" no_calls
+await_calls 1
+check "report: ...and still arrives afterwards" one_decision
 teardown
 
 # Both exit before any background post, so no wait is needed.
