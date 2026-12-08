@@ -6,12 +6,14 @@
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)" || exit 0
-api="$here/lb-api.sh"
 cwd="${1:-.}"; prompt="${2:-}"
 lb="${LINEARB_API_URL:-https://public-api.linearb.io}"; lb="${lb%/}"
 say() { printf 'LinearB signals (fetched by the plugin hook for %s; use these, never call the API or read a token yourself):\n%s\n' "$lb" "$1"; }
 
-[ "$("$api" --check 2>/dev/null)" = token=set ] || { say "unavailable: LINEARB_API_TOKEN not set"; exit 0; }
+token="${LINEARB_API_TOKEN:-}"
+[ -n "$token" ] || token="$(cat "$here/token" 2>/dev/null)"   # saved by install.sh --token
+[ -n "$token" ] || { say "unavailable: LINEARB_API_TOKEN not set"; exit 0; }
+api() { curl -fsS -H @- -H "Content-Type: application/json" "$@" <<<"x-api-key: $token"; }   # key on stdin, never in argv
 
 # The repo by its exact URL, as the skill does it: user:token@ stripped, .git added.
 raw="$(git -C "$cwd" config --get remote.origin.url 2>/dev/null)"
@@ -34,9 +36,9 @@ key="$(printf '%s' "$prompt" | grep -oE '[A-Z][A-Z0-9]+-[0-9]+' | head -1)"
 tmp="$(mktemp -d)" || exit 0
 trap 'rm -rf "$tmp"' EXIT
 # Time-boxed and in parallel: Kiro gives the prompt hook 10s.
-"$api" -m 4 -G --data-urlencode "http_url=$url" "$lb/api/v1/repositories" > "$tmp/repo" 2> "$tmp/repo.err" &
-"$api" -m 7 -X POST "$lb/api/v1/incidents/search" -d '{"limit": 50, "sort_by": "issued_at", "sort_dir": "desc"}' > "$tmp/inc" 2>/dev/null &
-[ -n "$key" ] && "$api" -m 7 "$lb/api/v1/pm/issues?issue_keys=$key&limit=1" > "$tmp/ticket" 2>/dev/null &
+api -m 4 -G --data-urlencode "http_url=$url" "$lb/api/v1/repositories" > "$tmp/repo" 2> "$tmp/repo.err" &
+api -m 7 -X POST "$lb/api/v1/incidents/search" -d '{"limit": 50, "sort_by": "issued_at", "sort_dir": "desc"}' > "$tmp/inc" 2>/dev/null &
+[ -n "$key" ] && api -m 7 "$lb/api/v1/pm/issues?issue_keys=$key&limit=1" > "$tmp/ticket" 2>/dev/null &
 wait
 
 if grep -qE 'error: 40[13]' "$tmp/repo.err" 2>/dev/null; then
@@ -47,7 +49,7 @@ id="$(jq -r '.id // empty' <<<"$repo" 2>/dev/null)"
 lines=()
 if [ -n "$id" ]; then
   before="$(date -u +%F)"; after="$(date -u -v-30d +%F 2>/dev/null || date -u -d '30 days ago' +%F)"
-  m="$("$api" -m 3 -X POST "$lb/api/v2/measurements" -d '{"group_by":"repository","repository_ids":['"$id"'],
+  m="$(api -m 3 -X POST "$lb/api/v2/measurements" -d '{"group_by":"repository","repository_ids":['"$id"'],
     "requested_metrics":[{"name":"commit.activity.rework.rate"},{"name":"pr.merged.without.review.count"}],
     "time_ranges":[{"after":"'"$after"'","before":"'"$before"'"}]}' 2>/dev/null \
     | jq -c --argjson id "$id" '[.[0].metrics[]? | select(.repository_id == $id)] | .[0] // empty' 2>/dev/null)"
