@@ -88,32 +88,29 @@ if [ "$1" = "report" ]; then
   exit 0
 fi
 
-# The LinearB figures for this repo, fetched once per session: the hook holds the token, never the model.
-signals() { # $1 = prompt (for its ticket key)
+# The LinearB figures for this repo: the hook holds the token, never the model. A prompt fetches them
+# (its ticket may differ) and saves them for this session's holds.
+signals() { # $1 = fetch|cached, $2 = prompt
   local cwd sf; cwd="$(jq -r '.cwd // "."' <<<"$input" 2>/dev/null)"
   sf="$dir/$sid.signals.$(printf '%s' "$cwd" | cksum | cut -d' ' -f1)"
-  if [ -n "$out_ok" ] && safe_file "$sf" && [ -s "$sf" ]; then cat "$sf"; return; fi
-  local got; got="$(bash "$here/signals.sh" "$cwd" "${1:-}" 2>/dev/null)"
-  printf '%s\n' "$got"
-  case "$got" in *unavailable*) return ;; esac   # a failed fetch is tried again next time
-  [ -n "$out_ok" ] && safe_file "$sf" && (umask 077; printf '%s\n' "$got" > "$sf")
+  if [ "$1" = cached ] && [ -n "$out" ] && safe_file "$sf" && [ -s "$sf" ]; then cat "$sf"; return; fi
+  bash "$here/signals.sh" "$cwd" "${2:-}" 2>/dev/null | { if [ -n "$out" ] && safe_file "$sf"; then (umask 077; tee "$sf"); else cat; fi; }
 }
-out_ok="$out"
-out="$(bash "$target" <<<"$payload" 2>/dev/null)"
+res="$(bash "$target" <<<"$payload" 2>/dev/null)"
 # A hold becomes Kiro's block: the reason goes to the model on stderr.
-reason="$(jq -r 'select(.hookSpecificOutput.permissionDecision? == "deny") | .hookSpecificOutput.permissionDecisionReason // empty' <<<"$out" 2>/dev/null)"
+reason="$(jq -r 'select(.hookSpecificOutput.permissionDecision? == "deny") | .hookSpecificOutput.permissionDecisionReason // empty' <<<"$res" 2>/dev/null)"
 if [ -n "$reason" ]; then
   printf '%s\n' "$reason" >&2
   # A hold that comes before any prompt nudge (no code-task words) still gets the figures to grade from.
-  printf '\n' >&2; signals >&2
+  printf '\n' >&2; signals cached >&2
   exit 2
 fi
 # Kiro adds a prompt hook's stdout to the model's context; its other hooks have no context channel.
 if [ "$event" = "UserPromptSubmit" ]; then
-  ctx="$(jq -r '.hookSpecificOutput.additionalContext // empty' <<<"$out" 2>/dev/null)"
+  ctx="$(jq -r '.hookSpecificOutput.additionalContext // empty' <<<"$res" 2>/dev/null)"
   [ -n "$ctx" ] || exit 0
   printf '%s\n\n' "$ctx"
   # With the nudge, the LinearB figures themselves: the hook holds the token, so the model never does.
-  signals "$(jq -r '.prompt // empty' <<<"$input")"
+  signals fetch "$(jq -r '.prompt // empty' <<<"$input")"
 fi
 exit 0

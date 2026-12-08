@@ -369,7 +369,7 @@ skill_takes_signals() {
   grep -q '^## Signals on Kiro' "$KSKILL" && ! grep -q 'curl -fsS\|x-api-key\|^## Access\|^## Repo Resolution\|pm/issues' "$KSKILL" \
     && grep -q 'curl -fsS' "$PLUGIN/skills/agentic-advisor/SKILL.md" && ! grep -q 'Signals on Kiro' "$PLUGIN/skills/agentic-advisor/SKILL.md" \
     && sed -n 3p "$KSKILL" | grep -q "signals the plugin's Kiro hook adds" && ! sed -n 3p "$KSKILL" | grep -q 'curl\|TOKEN' \
-    && grep -q 'kiro/install.sh --token' "$KSKILL" && ! grep -q 'claude/settings.json` under `env`' "$KSKILL"
+    && grep -q 'kiro/install.sh --token' "$KSKILL" && ! grep -q 'fetch that ticket\|rule in Access\|^## Error Handling' "$KSKILL"
 }
 check "skill: Kiro's copy takes its figures from the hook and never calls the API; Claude Code's is unchanged" skill_takes_signals
 

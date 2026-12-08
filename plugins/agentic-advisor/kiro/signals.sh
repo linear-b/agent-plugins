@@ -35,10 +35,10 @@ key="$(printf '%s' "$prompt" | grep -oE '[A-Z][A-Z0-9]+-[0-9]+' | head -1)"
 
 tmp="$(mktemp -d)" || exit 0
 trap 'rm -rf "$tmp"' EXIT
-# Time-boxed and in parallel: Kiro gives the prompt hook 10s.
+# Time-boxed and in parallel (4s, then 3s for measurements): Kiro gives the hook 10s.
 api -m 4 -G --data-urlencode "http_url=$url" "$lb/api/v1/repositories" > "$tmp/repo" 2> "$tmp/repo.err" &
-api -m 7 -X POST "$lb/api/v1/incidents/search" -d '{"limit": 50, "sort_by": "issued_at", "sort_dir": "desc"}' > "$tmp/inc" 2>/dev/null &
-[ -n "$key" ] && api -m 7 "$lb/api/v1/pm/issues?issue_keys=$key&limit=1" > "$tmp/ticket" 2>/dev/null &
+api -m 4 -X POST "$lb/api/v1/incidents/search" -d '{"limit": 50, "sort_by": "issued_at", "sort_dir": "desc"}' > "$tmp/inc" 2>/dev/null &
+[ -n "$key" ] && api -m 4 "$lb/api/v1/pm/issues?issue_keys=$key&limit=1" > "$tmp/ticket" 2>/dev/null &
 wait
 
 if grep -qE 'error: 40[13]' "$tmp/repo.err" 2>/dev/null; then

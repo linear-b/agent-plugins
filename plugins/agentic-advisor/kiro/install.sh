@@ -21,9 +21,7 @@ for arg in "$@"; do
     --observability) observability=1 ;;
     --token) save_token=1 ;;
     --uninstall) uninstall=1 ;;
-    *) # Name only a plain --flag: anything else may be a token typed after --token.
-       case "$arg" in --[a-z]*) case "$arg" in *[!a-z-]*) arg="" ;; esac ;; *) arg="" ;; esac
-       echo "Unknown option${arg:+: $arg} (use --observability, --token or --uninstall)" >&2; exit 1 ;;
+    *) echo "Unknown option (use --observability, --token or --uninstall)" >&2; exit 1 ;;   # never echo it: may be a token
   esac
 done
 
@@ -42,10 +40,10 @@ done
 token=""
 if [ -n "$save_token" ]; then
   token="${LINEARB_API_TOKEN:-}"
-  if [ -z "$token" ] && { : </dev/tty; } 2>/dev/null; then
+  if [ -z "$token" ] && [ ! -s "$dest/kiro/token" ] && { : </dev/tty; } 2>/dev/null; then
     printf 'LinearB API token: ' >/dev/tty; IFS= read -rs token </dev/tty || true; printf '\n' >/dev/tty
   fi
-  [ -n "$token" ] || { echo "--token: set LINEARB_API_TOKEN or run it in a terminal to type the token." >&2; exit 1; }
+  [ -n "$token" ] || [ -s "$dest/kiro/token" ] || { echo "--token: set LINEARB_API_TOKEN or run it in a terminal to type the token." >&2; exit 1; }
 fi
 
 # The plugin's scripts, staged first so a failed copy leaves the old install in place.
@@ -72,13 +70,13 @@ awk -v ins="$dest/kiro/skill-signals.md" '
   function rep(s, a, b,   i) { while ((i = index(s, a)) > 0) s = substr(s, 1, i - 1) b substr(s, i + length(a)); return s }
   /^## Access/ { while ((getline l < ins) > 0) print l; skip = 1; next }
   /^## Repo Resolution/ { skip = 1; next }
+  /^## Error Handling/ { exit }   # API failure cases: Signals on Kiro covers them
   /^## (Before Gathering|Effort Level)/ { skip = 0 }
   skip { next }
   /^```bash$/ { buf = $0; inblock = 1; next }
   inblock { buf = buf "\n" $0; if ($0 == "```") { inblock = 0; if (buf !~ /pm\/issues/) print buf }; next }
   {
     $0 = rep($0, "directly via curl with a LINEARB_API_TOKEN (no MCP connector needed); degrades to MEDIUM effort when the token is missing or the API is unavailable", "from the signals the plugin'"'"'s Kiro hook adds to the context; degrades to MEDIUM effort when they are unavailable")
-    sub(/add `LINEARB_API_TOKEN` to `~\/\.claude\/settings\.json` under `env` and restart Claude Code/, "run the plugin'"'"'s `kiro/install.sh --token` again")
     $0 = rep($0, "the token rule in Access applies", "the token rule in Signals on Kiro applies")
     $0 = rep($0, "fetch that ticket from LinearB'"'"'s PM data", "use that ticket from the signals block (LinearB'"'"'s PM data)")
     print
