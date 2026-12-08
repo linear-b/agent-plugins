@@ -113,8 +113,9 @@ fi
 if [ "$event" = "UserPromptSubmit" ]; then
   ctx="$(jq -r '.hookSpecificOutput.additionalContext // empty' <<<"$res" 2>/dev/null)"
   prompt="$(jq -r '.prompt // empty' <<<"$input")"
-  # The nudge comes once per session; a later prompt naming a ticket still gets that ticket's figures.
-  [ -n "$ctx" ] || grep -qE '[A-Z][A-Z0-9]+-[0-9]+' <<<"$prompt" || exit 0
+  # The nudge comes once per session; a later prompt naming a ticket still gets that ticket's figures,
+  # but only if this session was nudged (saved figures): off and baseline sessions never are.
+  [ -n "$ctx" ] || { grep -qE '[A-Z][A-Z0-9]+-[0-9]+' <<<"$prompt" && [ -n "$sid" ] && compgen -G "$dir/$sid.signals.*" >/dev/null; } || exit 0
   [ -z "$ctx" ] || printf '%s\n\n' "$ctx"
   # With the nudge, the LinearB figures themselves: the hook holds the token, so the model never does.
   signals fetch "$prompt"

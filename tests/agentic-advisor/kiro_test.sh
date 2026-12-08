@@ -418,6 +418,10 @@ check "prompt: no code task, no nudge and no LinearB call" no_fetch
 run trigger UserPromptSubmit ',"prompt":"now fix ABC-124 in the parser"'
 later_ticket() { [ "$rc" -eq 0 ] && grep -q '^LinearB signals' <<<"$out" && grep -q 'issue_keys=ABC-124' "$T/args"; }
 check "prompt: a later prompt naming another ticket gets its figures without a second nudge" later_ticket
+: > "$T/args"
+LINEARB_AGENTIC_ADVISOR_ENABLED=false run trigger UserPromptSubmit ',"prompt":"fix ABC-125"' "sess_offsession1"
+off_no_fetch() { [ -z "$out" ] && ! grep -q 'ABC-125' "$T/args"; }
+check "prompt: with the advisor off, a ticket in the prompt fetches nothing" off_no_fetch
 ADAPTER="$ADAPTER_SAVED"
 rm -f "$KIRO_HOME/agentic-advisor/kiro/token"
 no_token() { : > "$T/headers"; env -u LINEARB_API_TOKEN "$SIG" "$REPO" | grep -q 'unavailable: LINEARB_API_TOKEN not set' && [ ! -s "$T/headers" ]; }
