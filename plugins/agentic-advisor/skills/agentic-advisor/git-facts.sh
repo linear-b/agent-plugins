@@ -6,6 +6,7 @@ dir="${1:?usage: git-facts.sh <repo dir> <path>...}"; shift
 export GIT_LITERAL_PATHSPECS=1   # paths like app/[id]/page.tsx are names, not globs
 root="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || { echo "not a git repo" >&2; exit 1; }
 g() { git -C "$root" "$@"; }
+fail() { echo "git history read failed: $1" >&2; exit 1; }   # never print a failed read as zero counts
 
 # A shallow clone hides older commits and blames their lines on the boundary commit: never complete
 complete=true
@@ -18,11 +19,11 @@ me=""
 now="$(date +%s)"
 files="[]"
 for path in "$@"; do
-  commits="$(g log --follow --no-merges --since='52 weeks ago' --format=%H -- "$path" | wc -l | tr -d ' ')"
+  commits="$(g log --follow --no-merges --since='52 weeks ago' --format=%H -- "$path" | wc -l | tr -d ' ')" || fail "$path"
   deleted="$(g log --follow --no-merges --since='90 days ago' --numstat --format= -- "$path" \
-    | awk '$2 ~ /^[0-9]+$/ {d += $2} END {print d + 0}')"
+    | awk '$2 ~ /^[0-9]+$/ {d += $2} END {print d + 0}')" || fail "$path"
   fixes="$(g log --follow --no-merges --since='90 days ago' -i -E --grep='(^|[^a-z]|bug|hot)(fix|revert|rollback)' \
-    --format=%H -- "$path" | wc -l | tr -d ' ')"
+    --format=%H -- "$path" | wc -l | tr -d ' ')" || fail "$path"
 
   top=null; mine=null   # a file not in HEAD (new) has no owners, mine included
   if g cat-file -e "HEAD:$path" 2>/dev/null; then

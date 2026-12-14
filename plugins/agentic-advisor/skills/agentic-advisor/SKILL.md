@@ -82,7 +82,8 @@ key="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
 One call grades the repo's health (rework, unreviewed merges), the org's incidents and the ticket. **If the prompt already names the files you'll edit, run `git-facts.sh` on them (phase 2) before this call and send `$facts` in it: one call, one verdict, no second call.** Otherwise leave `$facts` empty now and send the files later in phase 2. `$effort` is the `effort=` value from your first Bash call:
 
 ```bash
-body="$(jq -cn --arg u "$url" --arg k "$key" --arg e "$effort" --arg f "${facts:-}" '{repo_url: $u}
+body="$(jq -cn --arg u "$url" --arg k "$key" --arg e "$effort" --arg f "${facts:-}" --arg d "${decision_id:-}" '{repo_url: $u}
+  + (if $d == "" then {} else {decision_id: $d} end)
   + (if $k == "" then {} else {ticket_key: $k} end) + (if $e == "" then {} else {current_effort: $e} end)
   + (if $f == "" then {} else ($f | fromjson) as $g | {files: [$g.files[].path], git: $g} end)')"
 curl -fsS -m 15 "${AUTH[@]}" <<<"x-api-key: ${LINEARB_API_TOKEN}" -X POST "$LB/api/v1/agentic-advisor/grade" -d "$body" \
@@ -140,10 +141,10 @@ Two-phase by design: the repo-health sweep above runs at task start; **this runs
 
 ```bash
 facts="$(bash "<skill base directory>/git-facts.sh" "<cwd>" <paths relative to the repo root>)"   # at most 20 paths
-# then rerun the grade call from Signal Gathering, with `+ {decision_id: "<from stage 1>"}` added to the body
+decision_id='<from stage 1>'   # then rerun the grade call from Signal Gathering as is: it sends both
 ```
 
-- **On success**, `grade` is repo health and the files combined, and `evidence` names the risky file: use it in place of your own repo-health and change-area grades, still combined with your task-complexity grade (`max`). Run the owner-name lines below only when you need a name for the verdict.
+- **On success**, `grade` is repo health and the files combined, and `evidence` names the risky file: use it in place of your own repo-health and change-area grades, still combined with your task-complexity grade (`max`). Run the owner-name lines below only when you want to name the owner to the user.
 - **On any failure** (non-2xx, timeout, `git-facts.sh` error), grade each file yourself from `$facts` with these rules, starting from MEDIUM (signals unavailable), and apply every one that fires:
   1. **Not your file → one level up** (MEDIUM → HIGH): `my_share` is ~0 **and** `my_last_commit_weeks` is null. Say so in the verdict (`not your file, owner ~X%`). When `my_share` is null (no git identity), familiarity is unknown: the file is at least MEDIUM, never LOW.
   2. **Heavy rework → HIGH**: many existing lines removed in 90 days (`deleted_90d`), judged in absolute lines, not ratio (see the reading rules below).
@@ -151,7 +152,7 @@ facts="$(bash "<skill base directory>/git-facts.sh" "<cwd>" <paths relative to t
   4. **Never LOW** because the call failed.
   `commits` covers 52 weeks, not 90 days; `fix_commits_90d` alone never raises.
 
-**Owner names (optional, for the verdict only):** `git-facts.sh` gives shares, not names. When you name an owner, read it locally and never send it anywhere:
+**Owner names (optional, never in the verdict line):** `git-facts.sh` gives shares, not names. The verdict line is reported as usage telemetry, so it gives the owner as a share only (`owner ~83%`); a name may go only in your prose after it. Read names locally:
 
 ```text
 git blame -w -M --line-porcelain HEAD -- <file> | grep '^author ' | sed 's/^author //' | sort | uniq -c | sort -rn | head -3   # top line-owners
@@ -170,10 +171,10 @@ git log --no-merges --since='52 weeks ago' --format='%an' -- <file> | sort | uni
 - **Concentration** = `top_owner_share`, the top other author's share of lines (one author owning most of it = few people understand it — bus-factor-ish).
 
 How to use it:
-- **Familiarity → the one raiser here (unfamiliar only).** **Skip it entirely when `my_share` is null** (no git identity configured) — a missing identity makes every file look like 0% mine, which is not evidence of unfamiliarity; but unknown familiarity is missing data, so the file stays at least MEDIUM. Otherwise: if `my_share` is ~0 **and** `my_last_commit_weeks` is null (no commit of mine in 52wk), I'm **editing someone else's code** → raise change-area effort **one notch** (LOW→MEDIUM, MEDIUM→HIGH — not an automatic jump to HIGH) and name the owner in the verdict: `not your code — primary owner A (~X% of lines)`. If ownership is instead **diffuse with no dominant owner** and it isn't mine either → same one-notch raise (no expert to lean on). **One-directional:** if it *is* mine (I own a share, or have recent commits), that **never lowers** the grade — it just doesn't raise.
+- **Familiarity → the one raiser here (unfamiliar only).** **Skip it entirely when `my_share` is null** (no git identity configured) — a missing identity makes every file look like 0% mine, which is not evidence of unfamiliarity; but unknown familiarity is missing data, so the file stays at least MEDIUM. Otherwise: if `my_share` is ~0 **and** `my_last_commit_weeks` is null (no commit of mine in 52wk), I'm **editing someone else's code** → raise change-area effort **one notch** (LOW→MEDIUM, MEDIUM→HIGH — not an automatic jump to HIGH) and say so in the verdict with the share only: `not your code — owner ~X% of lines` (no name; see Owner names). If ownership is instead **diffuse with no dominant owner** and it isn't mine either → same one-notch raise (no expert to lean on). **One-directional:** if it *is* mine (I own a share, or have recent commits), that **never lowers** the grade — it just doesn't raise.
 - **Concentrated + top owner NOT in the recent-activity list** → the concentrated knowledge isn't being actively maintained *on this file*. Treat as a caution factor **only when paired with fragility** (fix/revert density or repo rework) — on its own it's ambiguous (could just be settled, stable code, exactly like high churn). When it does apply: lean additive, add tests, and ask before a broad refactor.
 - **High diffusion** (many recent hands) → coordination surface → slight caution up.
-- **⚠️ Wording is non-negotiable:** "not recently active *on this file*" is **NOT** "left the company." git (and gitstream) cannot see employment status, and there is no cheap local active-employee source — so **never state or imply that an owner departed**. Report only what git shows: e.g. `owner: A ~90% of lines, not active on this file in 52wk`. Do not name a person as "gone."
+- **⚠️ Wording is non-negotiable:** "not recently active *on this file*" is **NOT** "left the company." git (and gitstream) cannot see employment status, and there is no cheap local active-employee source — so **never state or imply that an owner departed**. Report only what git shows: e.g. `owner ~90% of lines, not active on this file in 52wk`. Do not name a person as "gone."
 
 (Co-change coupling is still intentionally left out — add only if it proves its keep. This ownership signal mimics gitstream's "code experts" git extraction — `git blame --line-porcelain` for knowledge + `git log --since=52.weeks` for activity — but scores locally with a simple heuristic, and is recency-bounded + framed as above so a lone author who's simply moved on doesn't get mislabeled.)
 

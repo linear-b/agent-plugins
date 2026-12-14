@@ -408,6 +408,7 @@ ADAPTER_SAVED="$ADAPTER"; ADAPTER="$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh"
 run trigger UserPromptSubmit ',"prompt":"fix ABC-123 in the parser"'
 prompt_signals() { [ "$rc" -eq 0 ] && grep -q 'agentic-advisor' <<<"$out" && grep -q '^LinearB signals' <<<"$out" && grep -q '"grade":"MEDIUM"' <<<"$out"; }
 check "prompt: Kiro's nudge comes with the LinearB figures from the hook" prompt_signals
+git -C "$REPO" log -1 >/dev/null 2>&1 || git -C "$REPO" -c user.name=dev commit -q --allow-empty -m init   # git-facts.sh needs history
 run trigger PreToolUse "$(edit src/app.py)"
 hold_signals() { [ "$rc" -eq 2 ] && grep -q '^LinearB signals' <<<"$err" && grep -q '"repo":"widgets"' <<<"$err" \
   && grep -q '"files":\["src/app.py"\],"git":{"complete":' "$T/args"; }

@@ -51,6 +51,8 @@ mkdir -p "$R/[id]" "$R/i"; echo x > "$R/[id]/p.ts"; echo y > "$R/i/p.ts"; commit
 echo z >> "$R/i/p.ts"; commit Owner owner@example.com "fix: i"
 check "a path with [brackets] is literal" [ "$("$FACTS" "$R" '[id]/p.ts' | jq -c '.files[0] | [.commits, .fix_commits_90d]')" = '[1,0]' ]
 check "no arguments is a usage error"     bash -c "! \"$FACTS\" 2>/dev/null"
+git init -q "$T/unborn"
+check "a failed history read is an error" bash -c "! \"$FACTS\" \"$T/unborn\" a.txt 2>/dev/null | grep -q ."
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
