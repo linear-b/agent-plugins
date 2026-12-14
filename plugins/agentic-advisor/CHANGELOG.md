@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.9.1] - 2026-12-14
+
+### Fixed
+
+- Kiro: the installed skill no longer tells the model to call the grade endpoint itself in phase 2; it grades the files from `git-facts.sh` counts as the Kiro signals section says.
+- Kiro: when a held edit's file history can't be read, the hook reports the signals as unavailable (MEDIUM) instead of sending a repo-only call whose grade looked like the file's.
+- Kiro: a held edit's grade call keeps the task's ticket and `decision_id` from the prompt, and a new prompt grades its files again instead of reusing the previous task's file grades.
+
 ## [1.9.0] - 2026-12-14
 
 ### Changed

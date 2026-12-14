@@ -375,7 +375,7 @@ KSKILL="$KIRO_HOME/skills/agentic-advisor/SKILL.md"
 # shellcheck disable=SC2016  # markdown backticks, matched literally
 skill_takes_signals() {
   grep -q '^## Signals on Kiro' "$KSKILL" && ! grep -q 'curl -fsS\|x-api-key\|^## Access\|^## Repo Resolution\|pm/issues\|agentic-advisor/grade\|grade endpoint with' "$KSKILL" \
-    && grep -q 'git-facts.sh" "<cwd>"' "$KSKILL" \
+    && grep -q 'git-facts.sh" "<cwd>"' "$KSKILL" && ! grep -q 'rerun the grade call\|Signal Gathering' "$KSKILL" \
     && grep -q 'curl -fsS' "$PLUGIN/skills/agentic-advisor/SKILL.md" && ! grep -q 'Signals on Kiro' "$PLUGIN/skills/agentic-advisor/SKILL.md" \
     && sed -n 3p "$KSKILL" | grep -q "signals the plugin's Kiro hook adds" && ! sed -n 3p "$KSKILL" | grep -q 'curl\|TOKEN' \
     && grep -q 'kiro/install.sh --token' "$KSKILL" && ! grep -q 'fetch that ticket\|rule in Access\|^## Error Handling' "$KSKILL"
@@ -404,20 +404,26 @@ env_wins() { LINEARB_API_TOKEN=env-token "$SIG" "$REPO" >/dev/null && grep -q 'x
 check "signals.sh: a token exported in the shell wins over the saved one" env_wins
 failed() { FAIL_GRADE=1 "$SIG" "$REPO" | grep -q 'unavailable: the grade call failed'; }
 check "signals.sh: a failed grade call is unavailable, not a calm repo" failed
+UNBORN="$T/unborn"; git init -q "$UNBORN"; git -C "$UNBORN" remote add origin https://github.com/acme/widgets.git; : > "$T/args"
+no_history() { "$SIG" "$UNBORN" "" a.py | grep -q 'unavailable: the git history of a.py could not be read' && [ ! -s "$T/args" ]; }
+check "signals.sh: a file whose history can't be read is unavailable, never a repo-only grade" no_history
 ADAPTER_SAVED="$ADAPTER"; ADAPTER="$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh"
 run trigger UserPromptSubmit ',"prompt":"fix ABC-123 in the parser"'
 prompt_signals() { [ "$rc" -eq 0 ] && grep -q 'agentic-advisor' <<<"$out" && grep -q '^LinearB signals' <<<"$out" && grep -q '"grade":"MEDIUM"' <<<"$out"; }
 check "prompt: Kiro's nudge comes with the LinearB figures from the hook" prompt_signals
 git -C "$REPO" log -1 >/dev/null 2>&1 || git -C "$REPO" -c user.name=dev commit -q --allow-empty -m init   # git-facts.sh needs history
+: > "$T/args"
 run trigger PreToolUse "$(edit src/app.py)"
 hold_signals() { [ "$rc" -eq 2 ] && grep -q '^LinearB signals' <<<"$err" && grep -q '"repo":"widgets"' <<<"$err" \
-  && grep -q '"files":\["src/app.py"\],"git":{"complete":' "$T/args"; }
-check "hold: an edit held for the grade gets the LinearB figures, with the edited file's git counts in the call" hold_signals
+  && grep -q '"files":\["src/app.py"\],"git":{"complete":' "$T/args" \
+  && grep -q '"decision_id":"d_1","ticket_key":"ABC-123"' "$T/args"; }
+check "hold: an edit held for the grade gets the LinearB figures, with the file's git counts and the prompt's ticket and decision_id" hold_signals
 : > "$T/headers"
 run trigger PreToolUse "$(edit src/app.py)"
 hold_cached() { [ "$rc" -eq 2 ] && grep -q '"repo":"widgets"' <<<"$err" && [ ! -s "$T/headers" ]; }
 check "hold: the figures are fetched once per session (the prompt's fetch is reused)" hold_cached
 OTHER="$T/other"; git init -q "$OTHER"; git -C "$OTHER" remote add origin https://github.com/acme/other.git; : > "$T/args"
+git -C "$OTHER" -c user.name=dev -c user.email=dev@example.com commit -q --allow-empty -m init
 run trigger PreToolUse "$(edit src/app.py | sed "s#$REPO/src/app.py#$OTHER/x.py#")"
 hold_other_repo() { [ "$rc" -eq 2 ] && grep -q 'acme/other.git' "$T/args"; }
 check "hold: an edit in another repo gets that repo's figures" hold_other_repo
@@ -428,6 +434,10 @@ check "prompt: no code task, no nudge and no LinearB call" no_fetch
 run trigger UserPromptSubmit ',"prompt":"now fix ABC-124 in the parser"'
 later_ticket() { [ "$rc" -eq 0 ] && grep -q '^LinearB signals' <<<"$out" && grep -q '"ticket_key":"ABC-124"' "$T/args"; }
 check "prompt: a later prompt naming another ticket gets its figures without a second nudge" later_ticket
+: > "$T/args"
+run trigger PreToolUse "$(edit src/app.py)"
+new_task_file() { [ "$rc" -eq 2 ] && grep -q '"files":\["src/app.py"\]' "$T/args" && grep -q '"ticket_key":"ABC-124"' "$T/args"; }
+check "hold: after a new prompt, the same file is graded again for the new task, not reused" new_task_file
 : > "$T/args"
 LINEARB_AGENTIC_ADVISOR_ENABLED=false run trigger UserPromptSubmit ',"prompt":"fix ABC-125"' "sess_offsession1"
 off_no_fetch() { [ -z "$out" ] && ! grep -q 'ABC-125' "$T/args"; }

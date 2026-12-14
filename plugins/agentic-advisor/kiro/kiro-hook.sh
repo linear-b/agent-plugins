@@ -92,7 +92,7 @@ fi
 # The LinearB figures for this repo: the hook holds the token, never the model. A prompt fetches them
 # (its ticket may differ) and saves them for this session's holds; a held edit also sends its file's git counts.
 signals() { # $1 = fetch|cached, $2 = prompt
-  local cwd sf fp at r rel=""; cwd="$(jq -r '.cwd // "."' <<<"$input" 2>/dev/null)"; at="$cwd"
+  local cwd sf base fp at r rel="" tk="" dec=""; cwd="$(jq -r '.cwd // "."' <<<"$input" 2>/dev/null)"; at="$cwd"
   # A held edit is graded for the edited file's repo, which may not be the session's.
   fp="$(jq -r '.tool_input.file_path // empty' <<<"$payload" 2>/dev/null)"
   if [ -n "$fp" ]; then
@@ -101,7 +101,7 @@ signals() { # $1 = fetch|cached, $2 = prompt
     while [ ! -d "$at" ] && [ "$at" != / ] && [ "$at" != . ]; do at="$(dirname "$at")"; done   # a new file's folder may not exist yet
   fi
   r="$(git -C "$at" rev-parse --show-toplevel 2>/dev/null)" && cwd="$r"
-  sf="$dir/$sid.signals.$(printf '%s' "$cwd" | cksum | cut -d' ' -f1)"
+  sf="$dir/$sid.signals.$(printf '%s' "$cwd" | cksum | cut -d' ' -f1)"; base="$sf"
   # A held edit's file is graded too, from its local git counts; saved per file, so a repeated hold reuses it.
   # git gives the path inside the repo, so a symlinked folder (macOS /var) still matches
   if [ -n "$fp" ] && [ -n "$r" ] && [ "${fp#"$at"/}" != "$fp" ]; then
@@ -109,7 +109,13 @@ signals() { # $1 = fetch|cached, $2 = prompt
     sf="$sf.$(printf '%s' "$rel" | cksum | cut -d' ' -f1)"
   fi
   if [ "$1" = cached ] && [ -n "$out" ] && safe_file "$sf" && [ -s "$sf" ]; then cat "$sf"; return; fi
-  bash "$here/signals.sh" "$cwd" "${2:-}" "$rel" 2>/dev/null | { if [ -n "$out" ] && safe_file "$sf"; then (umask 077; tee "$sf"); else cat; fi; }
+  # A new prompt is a new task: its file grades are fetched again, not reused from the last task
+  [ "$1" = fetch ] && [ -n "$out" ] && rm -f "$base".*
+  # A held edit's call keeps the task's ticket and decision_id, from the prompt's block
+  if [ -n "$rel" ] && [ -n "$out" ] && safe_file "$base" && [ -s "$base" ]; then
+    tk="$(tail -1 "$base" | jq -r '.ticket // empty' 2>/dev/null)"; dec="$(tail -1 "$base" | jq -r '.decision_id // empty' 2>/dev/null)"
+  fi
+  bash "$here/signals.sh" "$cwd" "${2:-}" "$rel" "$tk" "$dec" 2>/dev/null | { if [ -n "$out" ] && safe_file "$sf"; then (umask 077; tee "$sf"); else cat; fi; }
 }
 res="$(bash "$target" <<<"$payload" 2>/dev/null)"
 # A hold becomes Kiro's block: the reason goes to the model on stderr.
