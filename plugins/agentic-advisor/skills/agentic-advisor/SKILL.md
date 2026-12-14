@@ -224,7 +224,7 @@ curl -fsS -m 10 "${AUTH[@]}" <<<"x-api-key: ${LINEARB_API_TOKEN}" -X POST "$LB/a
 
 - `$key` is the ticket key from Task Complexity (empty if none); `$effort` is the `effort=` value from your first Bash call.
 - **On success**, `grade` (LOW/MEDIUM/HIGH) is the repo-health and change-area axes combined, and `evidence` names what drove it: use it in place of your own repo-health and change-area grades, still combined with your task-complexity grade (`max`). Skip the probes below, except the two blame/author lines when you need an owner's name for the verdict.
-- **On any failure** (non-2xx, timeout, `git-facts.sh` error), the endpoint isn't available to you: grade the files yourself from the same `$facts` (`deleted_90d`, `commits`, `fix_commits_90d`, `top_owner_share`, `my_share`, `my_last_commit_weeks`) with the reading rules below, or run the probes. Never grade LOW because this call failed.
+- **On any failure** (non-2xx, timeout, `git-facts.sh` error), the endpoint isn't available to you: grade the files yourself from the same `$facts` (`deleted_90d`, `commits`, `fix_commits_90d`, `top_owner_share`, `my_share`, `my_last_commit_weeks`) with the reading rules below (`commits` covers 52 weeks, not 90 days), or run the probes. Never grade LOW because this call failed.
 - `"complete": false` in `$facts` means a shallow clone: its counts miss older history, so it can never show a calm file; the server handles it, and without the server grade the files at least MEDIUM.
 
 **Probes — count-only, scoped to the paths you'll edit:**

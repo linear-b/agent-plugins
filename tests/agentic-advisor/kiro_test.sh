@@ -374,7 +374,8 @@ LINEARB_API_TOKEN=saved-token "$PLUGIN/kiro/install.sh" --token >/dev/null
 KSKILL="$KIRO_HOME/skills/agentic-advisor/SKILL.md"
 # shellcheck disable=SC2016  # markdown backticks, matched literally
 skill_takes_signals() {
-  grep -q '^## Signals on Kiro' "$KSKILL" && ! grep -q 'curl -fsS\|x-api-key\|^## Access\|^## Repo Resolution\|pm/issues' "$KSKILL" \
+  grep -q '^## Signals on Kiro' "$KSKILL" && ! grep -q 'curl -fsS\|x-api-key\|^## Access\|^## Repo Resolution\|pm/issues\|agentic-advisor/grade\|grade endpoint with' "$KSKILL" \
+    && grep -q 'git-facts.sh" "<cwd>"' "$KSKILL" \
     && grep -q 'curl -fsS' "$PLUGIN/skills/agentic-advisor/SKILL.md" && ! grep -q 'Signals on Kiro' "$PLUGIN/skills/agentic-advisor/SKILL.md" \
     && sed -n 3p "$KSKILL" | grep -q "signals the plugin's Kiro hook adds" && ! sed -n 3p "$KSKILL" | grep -q 'curl\|TOKEN' \
     && grep -q 'kiro/install.sh --token' "$KSKILL" && ! grep -q 'fetch that ticket\|rule in Access\|^## Error Handling' "$KSKILL"

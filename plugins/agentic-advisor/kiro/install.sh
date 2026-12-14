@@ -78,6 +78,7 @@ awk -v ins="$dest/kiro/skill-signals.md" '
   {
     $0 = rep($0, "directly via curl with a LINEARB_API_TOKEN (no MCP connector needed); degrades to MEDIUM effort when the token is missing or the API is unavailable", "from the signals the plugin'"'"'s Kiro hook adds to the context; degrades to MEDIUM effort when they are unavailable")
     $0 = rep($0, "the token rule in Access applies", "the token rule in Signals on Kiro applies")
+    $0 = rep($0, ", then send them to LinearB'"'"'s grade endpoint with the repo URL from Repo Resolution:", ", then grade them as Signals on Kiro says:")
     $0 = rep($0, "fetch that ticket from LinearB'"'"'s PM data", "use that ticket from the signals block (LinearB'"'"'s PM data)")
     print
   }

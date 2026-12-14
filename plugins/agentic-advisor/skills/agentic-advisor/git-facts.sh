@@ -2,7 +2,8 @@
 # Usage: git-facts.sh <repo dir> <path>... (paths relative to the repo root)
 # Prints the "git" block of a grade request: per-file counts from local git, no names or emails.
 set -uo pipefail
-dir="$1"; shift
+dir="${1:?usage: git-facts.sh <repo dir> <path>...}"; shift
+export GIT_LITERAL_PATHSPECS=1   # paths like app/[id]/page.tsx are names, not globs
 root="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || { echo "not a git repo" >&2; exit 1; }
 g() { git -C "$root" "$@"; }
 
@@ -10,14 +11,17 @@ g() { git -C "$root" "$@"; }
 complete=true
 [ "$(g rev-parse --is-shallow-repository 2>/dev/null)" = "false" ] || complete=false
 
-me="$(g config user.email | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+# Mapped through .mailmap, as blame's author-mail is
+email="$(g config user.email | tr -d '[:space:]')"
+me=""
+[ -z "$email" ] || me="$(g check-mailmap "<$email>" 2>/dev/null | sed -n 's/.*<\(.*\)>$/\1/p' | tr '[:upper:]' '[:lower:]')"
 now="$(date +%s)"
 files="[]"
 for path in "$@"; do
-  commits="$(g log --no-merges --since='52 weeks ago' --format=%H -- "$path" | wc -l | tr -d ' ')"
-  deleted="$(g log --no-merges --since='90 days ago' --numstat --format= -- "$path" \
+  commits="$(g log --follow --no-merges --since='52 weeks ago' --format=%H -- "$path" | wc -l | tr -d ' ')"
+  deleted="$(g log --follow --no-merges --since='90 days ago' --numstat --format= -- "$path" \
     | awk '$2 ~ /^[0-9]+$/ {d += $2} END {print d + 0}')"
-  fixes="$(g log --no-merges --since='90 days ago' -i -E --grep='(^|[^a-z])(fix|hotfix|revert|rollback)' \
+  fixes="$(g log --follow --no-merges --since='90 days ago' -i -E --grep='(^|[^a-z]|bug|hot)(fix|revert|rollback)' \
     --format=%H -- "$path" | wc -l | tr -d ' ')"
 
   top=null; mine=null   # a file not in HEAD (new) has no owners, mine included
@@ -35,7 +39,7 @@ for path in "$@"; do
 
   last=null
   if [ -n "$me" ]; then
-    ts="$(g log --no-merges --since='52 weeks ago' --format='%ct %ae' -- "$path" \
+    ts="$(g log --follow --no-merges --since='52 weeks ago' --format='%ct %aE' -- "$path" \
       | awk -v me="$me" 'tolower($2) == me {print $1; exit}')"
     [ -n "$ts" ] && last=$(( (now - ts) / 604800 ))
   fi
