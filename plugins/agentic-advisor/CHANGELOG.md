@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.9.0] - 2026-12-14
+
+### Added
+
+- Change-area grading (phase 2) first sends per-file counts from local git to LinearB's grade endpoint, collected by the new `git-facts.sh`: lines removed and fix-worded commits in 90 days, commits in a year, and blame shares. No names, emails or file contents leave the machine. A shallow clone is marked incomplete, so its counts never show a file as calm. When the endpoint isn't available the skill grades the same counts itself, and on Kiro it always does.
+
 ## [1.8.1] - 2026-12-08
 
 ### Fixed

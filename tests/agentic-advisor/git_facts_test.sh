@@ -3,7 +3,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-FACTS="$ROOT/plugins/agentic-advisor/scripts/git-facts.sh"
+FACTS="$ROOT/plugins/agentic-advisor/skills/agentic-advisor/git-facts.sh"
 
 pass=0; fail=0
 check() {
