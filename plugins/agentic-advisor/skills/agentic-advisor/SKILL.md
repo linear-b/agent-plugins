@@ -213,6 +213,9 @@ Two-phase by design: the repo-health sweep above runs at task start; **this runs
 
 ```bash
 facts="$(bash "<skill base directory>/git-facts.sh" "<cwd>" <paths relative to the repo root>)"   # at most 20 paths
+```
+
+```bash
 body="$(jq -cn --arg u "$url" --arg k "$key" --arg e "$effort" --argjson g "$facts" '{repo_url: $u, files: [$g.files[].path], git: $g}
   + (if $k == "" then {} else {ticket_key: $k} end) + (if $e == "" then {} else {current_effort: $e} end)')"
 curl -fsS -m 10 "${AUTH[@]}" <<<"x-api-key: ${LINEARB_API_TOKEN}" -X POST "$LB/api/v1/agentic-advisor/grade" -d "$body" \

@@ -74,7 +74,7 @@ awk -v ins="$dest/kiro/skill-signals.md" '
   /^## (Before Gathering|Effort Level)/ { skip = 0 }
   skip { next }
   /^```bash$/ { buf = $0; inblock = 1; next }
-  inblock { buf = buf "\n" $0; if ($0 == "```") { inblock = 0; if (buf !~ /pm\/issues/) print buf }; next }
+  inblock { buf = buf "\n" $0; if ($0 == "```") { inblock = 0; if (buf !~ /pm\/issues|agentic-advisor\/grade/) print buf }; next }
   {
     $0 = rep($0, "directly via curl with a LINEARB_API_TOKEN (no MCP connector needed); degrades to MEDIUM effort when the token is missing or the API is unavailable", "from the signals the plugin'"'"'s Kiro hook adds to the context; degrades to MEDIUM effort when they are unavailable")
     $0 = rep($0, "the token rule in Access applies", "the token rule in Signals on Kiro applies")
