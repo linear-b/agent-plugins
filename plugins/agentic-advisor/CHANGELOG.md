@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.9.0] - 2026-12-14
+
+### Changed
+
+- Every LinearB signal now comes from one endpoint, LinearB's grade endpoint: it grades the repo's health, the org's incidents and the ticket (and the files, once they're known), and returns the grade with its evidence. The skill no longer calls the repositories, measurements, incidents and issues endpoints, and no longer carries the grading thresholds or the 24-hour verdict cache. If the call fails, the grade is MEDIUM, never LOW. On Kiro the prompt hook makes that one call, and when an edit is held for the grade, the hook also sends the edited file's local git counts, so Kiro gets the file graded by LinearB too.
+
+### Added
+
+- Change-area grading (phase 2) reads local git through the new `git-facts.sh`: lines removed and fix-worded commits in 90 days, commits in a year, and blame shares. It follows renames and applies `.mailmap`. Only counts and shares are sent, never names, emails or file contents. When the files are named in the prompt, they go in the same single grade call. A shallow clone is marked incomplete, so its counts never show a file as calm. When the endpoint isn't available (and always on Kiro), the skill grades the same counts itself with a short list of rules: not your file raises one level, heavy rework is HIGH, a shallow clone is never below MEDIUM, and nothing is LOW because the call failed.
+
 ## [1.8.1] - 2026-12-08
 
 ### Fixed
