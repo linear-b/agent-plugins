@@ -90,16 +90,26 @@ if [ "$1" = "report" ]; then
 fi
 
 # The LinearB figures for this repo: the hook holds the token, never the model. A prompt fetches them
-# (its ticket may differ) and saves them for this session's holds.
+# (its ticket may differ) and saves them for this session's holds; a held edit also sends its file's git counts.
 signals() { # $1 = fetch|cached, $2 = prompt
-  local cwd sf fp at r; cwd="$(jq -r '.cwd // "."' <<<"$input" 2>/dev/null)"; at="$cwd"
+  local cwd sf fp at r rel=""; cwd="$(jq -r '.cwd // "."' <<<"$input" 2>/dev/null)"; at="$cwd"
   # A held edit is graded for the edited file's repo, which may not be the session's.
   fp="$(jq -r '.tool_input.file_path // empty' <<<"$payload" 2>/dev/null)"
-  if [ -n "$fp" ]; then case "$fp" in /*) at="$(dirname "$fp")" ;; *) at="$(dirname "$cwd/$fp")" ;; esac; fi
+  if [ -n "$fp" ]; then
+    case "$fp" in /*) ;; *) fp="$cwd/$fp" ;; esac
+    at="$(dirname "$fp")"
+    while [ ! -d "$at" ] && [ "$at" != / ] && [ "$at" != . ]; do at="$(dirname "$at")"; done   # a new file's folder may not exist yet
+  fi
   r="$(git -C "$at" rev-parse --show-toplevel 2>/dev/null)" && cwd="$r"
   sf="$dir/$sid.signals.$(printf '%s' "$cwd" | cksum | cut -d' ' -f1)"
+  # A held edit's file is graded too, from its local git counts; saved per file, so a repeated hold reuses it.
+  # git gives the path inside the repo, so a symlinked folder (macOS /var) still matches
+  if [ -n "$fp" ] && [ -n "$r" ] && [ "${fp#"$at"/}" != "$fp" ]; then
+    rel="$(git -C "$at" rev-parse --show-prefix 2>/dev/null)${fp#"$at"/}"
+    sf="$sf.$(printf '%s' "$rel" | cksum | cut -d' ' -f1)"
+  fi
   if [ "$1" = cached ] && [ -n "$out" ] && safe_file "$sf" && [ -s "$sf" ]; then cat "$sf"; return; fi
-  bash "$here/signals.sh" "$cwd" "${2:-}" 2>/dev/null | { if [ -n "$out" ] && safe_file "$sf"; then (umask 077; tee "$sf"); else cat; fi; }
+  bash "$here/signals.sh" "$cwd" "${2:-}" "$rel" 2>/dev/null | { if [ -n "$out" ] && safe_file "$sf"; then (umask 077; tee "$sf"); else cat; fi; }
 }
 res="$(bash "$target" <<<"$payload" 2>/dev/null)"
 # A hold becomes Kiro's block: the reason goes to the model on stderr.

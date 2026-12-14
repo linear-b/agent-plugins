@@ -4,7 +4,7 @@
 
 ### Changed
 
-- Every LinearB signal now comes from one endpoint, LinearB's grade endpoint: it grades the repo's health, the org's incidents and the ticket (and the files, once they're known), and returns the grade with its evidence. The skill no longer calls the repositories, measurements, incidents and issues endpoints, and no longer carries the grading thresholds or the 24-hour verdict cache. If the call fails, the grade is MEDIUM, never LOW. On Kiro the prompt hook makes that one call.
+- Every LinearB signal now comes from one endpoint, LinearB's grade endpoint: it grades the repo's health, the org's incidents and the ticket (and the files, once they're known), and returns the grade with its evidence. The skill no longer calls the repositories, measurements, incidents and issues endpoints, and no longer carries the grading thresholds or the 24-hour verdict cache. If the call fails, the grade is MEDIUM, never LOW. On Kiro the prompt hook makes that one call, and when an edit is held for the grade, the hook also sends the edited file's local git counts, so Kiro gets the file graded by LinearB too.
 
 ### Added
 

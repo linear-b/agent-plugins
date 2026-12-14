@@ -2,11 +2,12 @@
 # Fetches the skill's LinearB signals for Kiro's prompt hook, so the model gets the figures as context
 # and never handles the token (Kiro's approve-for-me check refuses a skill that calls an API with one).
 #
-# Usage: signals.sh <cwd> [prompt]   prints one "LinearB signals …" block; always exits 0
+# Usage: signals.sh <cwd> [prompt] [file]   prints one "LinearB signals …" block; always exits 0
+# file: a held edit's path inside the repo; its local git counts (no names or emails) are graded in the same call
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)" || exit 0
-cwd="${1:-.}"; prompt="${2:-}"
+cwd="${1:-.}"; prompt="${2:-}"; file="${3:-}"
 lb="${LINEARB_API_URL:-https://public-api.linearb.io}"; lb="${lb%/}"
 say() { printf 'LinearB signals (fetched by the plugin hook for %s; use these, never call the API or read a token yourself):\n%s\n' "$lb" "$1"; }
 
@@ -34,8 +35,12 @@ key="$(printf '%s' "$prompt" | grep -oE '[A-Z][A-Z0-9]+-[0-9]+' | head -1)"
 [ -n "$key" ] || key="$(git -C "$cwd" branch --show-current 2>/dev/null | grep -oE '[A-Za-z][A-Za-z0-9]+-[0-9]+' | head -1 | tr '[:lower:]' '[:upper:]')"
 
 key="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"; [[ "$key" =~ ^[A-Z][A-Z0-9]+-[0-9]+$ ]] || key=""
-# One grade call: LinearB grades repo health, org incidents and the ticket, and keeps the thresholds.
-body="$(jq -cn --arg u "$url" --arg k "$key" '{repo_url: $u} + (if $k == "" then {} else {ticket_key: $k} end)')"
+# One grade call: LinearB grades repo health, org incidents, the ticket and the file, and keeps the thresholds.
+# 8s for the call (a cold start can take ~6s) still leaves git-facts.sh (~0.5s) room inside Kiro's 10s.
+facts=""
+[ -z "$file" ] || facts="$(bash "$here/../skills/agentic-advisor/git-facts.sh" "$cwd" "$file" 2>/dev/null)"
+body="$(jq -cn --arg u "$url" --arg k "$key" --arg f "$facts" '{repo_url: $u} + (if $k == "" then {} else {ticket_key: $k} end)
+  + (if $f == "" then {} else ($f | fromjson) as $g | {files: [$g.files[].path], git: $g} end)' 2>/dev/null)" || exit 0
 err="$(mktemp)" || exit 0
 trap 'rm -f "$err"' EXIT
 graded="$(api -m 8 -X POST "$lb/api/v1/agentic-advisor/grade" -d "$body" 2> "$err" \

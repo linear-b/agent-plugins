@@ -409,8 +409,9 @@ run trigger UserPromptSubmit ',"prompt":"fix ABC-123 in the parser"'
 prompt_signals() { [ "$rc" -eq 0 ] && grep -q 'agentic-advisor' <<<"$out" && grep -q '^LinearB signals' <<<"$out" && grep -q '"grade":"MEDIUM"' <<<"$out"; }
 check "prompt: Kiro's nudge comes with the LinearB figures from the hook" prompt_signals
 run trigger PreToolUse "$(edit src/app.py)"
-hold_signals() { [ "$rc" -eq 2 ] && grep -q '^LinearB signals' <<<"$err" && grep -q '"repo":"widgets"' <<<"$err"; }
-check "hold: an edit held for the grade gets the LinearB figures too" hold_signals
+hold_signals() { [ "$rc" -eq 2 ] && grep -q '^LinearB signals' <<<"$err" && grep -q '"repo":"widgets"' <<<"$err" \
+  && grep -q '"files":\["src/app.py"\],"git":{"complete":' "$T/args"; }
+check "hold: an edit held for the grade gets the LinearB figures, with the edited file's git counts in the call" hold_signals
 : > "$T/headers"
 run trigger PreToolUse "$(edit src/app.py)"
 hold_cached() { [ "$rc" -eq 2 ] && grep -q '"repo":"widgets"' <<<"$err" && [ ! -s "$T/headers" ]; }
