@@ -13,9 +13,9 @@ complete=true
 [ "$(g rev-parse --is-shallow-repository 2>/dev/null)" = "false" ] || complete=false
 
 # Mapped through .mailmap, as blame's author-mail is
-email="$(g config user.email | tr -d '[:space:]')"
-me=""
-[ -z "$email" ] || me="$(g check-mailmap "<$email>" 2>/dev/null | sed -n 's/.*<\(.*\)>$/\1/p' | tr '[:upper:]' '[:lower:]')"
+email="$(g config user.email | tr -d '[:space:]')"; name="$(g config user.name)"
+me=""   # name-qualified .mailmap entries need the name too
+[ -z "$email" ] || me="$(g check-mailmap "${name:+$name }<$email>" 2>/dev/null | sed -n 's/.*<\(.*\)>$/\1/p' | tr '[:upper:]' '[:lower:]')"
 now="$(date +%s)"
 files="[]"
 for path in "$@"; do
@@ -28,9 +28,9 @@ for path in "$@"; do
   top=null; mine=null   # a file not in HEAD (new) has no owners, mine included
   if g cat-file -e "HEAD:$path" 2>/dev/null; then
     # Lines per author email, bots left out
-    shares="$(g blame -w -M --line-porcelain HEAD -- "$path" 2>/dev/null \
-      | sed -n 's/^author-mail <\(.*\)>$/\1/p' | tr '[:upper:]' '[:lower:]' | grep -v '\[bot\]' \
-      | sort | uniq -c)"
+    blame="$(g blame -w -M --line-porcelain HEAD -- "$path" 2>/dev/null)" || fail "$path"
+    shares="$(sed -n 's/^author-mail <\(.*\)>$/\1/p' <<<"$blame" | tr '[:upper:]' '[:lower:]' \
+      | awk '!/\[bot\]/' | sort | uniq -c)"
     total="$(awk '{t += $1} END {print t + 0}' <<<"$shares")"
     if [ "$total" -gt 0 ]; then
       top="$(awk -v me="$me" -v t="$total" '$2 != me && $1 > m {m = $1} END {printf "%.3f", m / t}' <<<"$shares")"
@@ -41,7 +41,7 @@ for path in "$@"; do
   last=null
   if [ -n "$me" ]; then
     ts="$(g log --follow --no-merges --since='52 weeks ago' --format='%ct %aE' -- "$path" \
-      | awk -v me="$me" 'tolower($2) == me {print $1; exit}')"
+      | awk -v me="$me" 'tolower($2) == me && !t {t = $1} END {if (t) print t}')" || fail "$path"   # reads all: no SIGPIPE
     [ -n "$ts" ] && last=$(( (now - ts) / 604800 ))
   fi
 

@@ -46,6 +46,9 @@ check "history follows a rename"          [ "$("$FACTS" "$R" b.txt | jq -c '.fil
 printf 'Dev <dev@example.com> <dev@personal.example>\n' > "$R/.mailmap"
 git -C "$R" config user.email dev@personal.example
 check "identity goes through .mailmap"    [ "$("$FACTS" "$R" b.txt | jq -r '.files[0].my_share')" = 0.143 ]
+printf 'Dev <dev@example.com> Laptop Dev <dev@personal.example>\n' > "$R/.mailmap"; git -C "$R" config user.name "Laptop Dev"
+check "a name-qualified .mailmap entry"    [ "$("$FACTS" "$R" b.txt | jq -r '.files[0].my_share')" = 0.143 ]
+git -C "$R" config --unset user.name; rm "$R/.mailmap"
 
 mkdir -p "$R/[id]" "$R/i"; echo x > "$R/[id]/p.ts"; echo y > "$R/i/p.ts"; commit Owner owner@example.com "pages"
 echo z >> "$R/i/p.ts"; commit Owner owner@example.com "fix: i"
