@@ -29,46 +29,18 @@ case "$url" in *.git) : ;; *) url="${url%/}.git" ;; esac
 rest="${url#*://}"; host="${rest%%/*}"
 case "$host" in *@*) url="${url%%://*}://${host##*@}${rest#"$host"}" ;; esac
 
-# Ticket key: from the prompt, else the branch.
+# Ticket key: from the prompt, else the branch; only a strict key is sent.
 key="$(printf '%s' "$prompt" | grep -oE '[A-Z][A-Z0-9]+-[0-9]+' | head -1)"
 [ -n "$key" ] || key="$(git -C "$cwd" branch --show-current 2>/dev/null | grep -oE '[A-Za-z][A-Za-z0-9]+-[0-9]+' | head -1 | tr '[:lower:]' '[:upper:]')"
 
-tmp="$(mktemp -d)" || exit 0
-trap 'rm -rf "$tmp"' EXIT
-# Time-boxed and in parallel (4s, then 3s for measurements): Kiro gives the hook 10s.
-api -m 4 -G --data-urlencode "http_url=$url" "$lb/api/v1/repositories" > "$tmp/repo" 2> "$tmp/repo.err" &
-api -m 4 -X POST "$lb/api/v1/incidents/search" -d '{"limit": 50, "sort_by": "issued_at", "sort_dir": "desc"}' > "$tmp/inc" 2>/dev/null &
-[ -n "$key" ] && api -m 4 "$lb/api/v1/pm/issues?issue_keys=$key&limit=1" > "$tmp/ticket" 2>/dev/null &
-wait
-
-if grep -qE 'error: 40[13]' "$tmp/repo.err" 2>/dev/null; then
+key="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"; [[ "$key" =~ ^[A-Z][A-Z0-9]+-[0-9]+$ ]] || key=""
+# One grade call: LinearB grades repo health, org incidents and the ticket, and keeps the thresholds.
+body="$(jq -cn --arg u "$url" --arg k "$key" '{repo_url: $u} + (if $k == "" then {} else {ticket_key: $k} end)')"
+err="$(mktemp)" || exit 0
+trap 'rm -f "$err"' EXIT
+graded="$(api -m 8 -X POST "$lb/api/v1/agentic-advisor/grade" -d "$body" 2> "$err" \
+  | jq -c '{repo, grade, evidence: (.evidence // "" | .[:1500]), decision_id}' 2>/dev/null)"
+if grep -qE 'error: 40[13]' "$err" 2>/dev/null; then
   say "unavailable: the token was refused (HTTP 401/403) — tell the user to refresh it"; exit 0
 fi
-repo="$(jq -c --arg u "$url" 'map(select((.http_url // "" | sub("://[^/@]*@"; "://") | ascii_downcase) == ($u | ascii_downcase))) | .[0] // empty | {id, name}' "$tmp/repo" 2>/dev/null)"
-id="$(jq -r '.id // empty' <<<"$repo" 2>/dev/null)"
-lines=()
-if [ -n "$id" ]; then
-  before="$(date -u +%F)"; after="$(date -u -v-30d +%F 2>/dev/null || date -u -d '30 days ago' +%F)"
-  lines+=("repo: $repo")
-  if api -m 3 -X POST "$lb/api/v2/measurements" -d '{"group_by":"repository","repository_ids":['"$id"'],
-    "requested_metrics":[{"name":"commit.activity.rework.rate"},{"name":"pr.merged.without.review.count"}],
-    "time_ranges":[{"after":"'"$after"'","before":"'"$before"'"}]}' > "$tmp/m" 2>/dev/null; then
-    m="$(jq -c --argjson id "$id" '[.[0].metrics[]? | select(.repository_id == $id)] | .[0] // empty' "$tmp/m" 2>/dev/null)"
-    lines+=("last 30 days: ${m:-no activity in the window (dormant)}")
-  else lines+=("last 30 days: unavailable (call failed; not a calm repo)"); fi
-elif [ -s "$tmp/repo" ]; then lines+=("repo: not found in LinearB ($url)")
-else lines+=("repo: unavailable (call failed)"); fi
-# Compact: Kiro files hook output over 3,000 characters away instead of showing it.
-since="$(date -u -v-30d +%FT%TZ 2>/dev/null || date -u -d '30 days ago' +%FT%TZ)"
-inc="$(jq -c --arg s "$since" '[.items[]?] | {open_or_last_30d: [.[] | select(.ended_at == null or (.issued_at // "") >= $s)
-  | {title: (.title // "" | .[:60]), issued_at: (.issued_at // "" | .[:10]), open: (.ended_at == null)}][:8],
-  issued_last_30d: [.[] | select((.issued_at // "") >= $s)] | length}' "$tmp/inc" 2>/dev/null)"
-lines+=("org incidents (newest 50 searched): ${inc:-unavailable}")
-if [ -n "$key" ]; then
-  t="$(jq -c '.[0] // empty | {key: .provider_key, title: (.title // "" | .[:100]), type: .issue_type, state: .issue_state,
-    priority: ([.attributes.fields[]? | select(.id=="priority") | .value[0]][0]),
-    points: .properties.story_points, labels: ([.attributes.labels[]?.name | .[:30]]
-      | map(select(test("security|incident|hotfix|migration|breaking"; "i"))) + map(select(test("security|incident|hotfix|migration|breaking"; "i") | not)))[:5]}' "$tmp/ticket" 2>/dev/null)"
-  lines+=("ticket $key: ${t:-not found or unavailable}")
-fi
-say "$(printf '%s\n' "${lines[@]}")"
+say "${graded:-unavailable: the grade call failed (not a calm repo)}"

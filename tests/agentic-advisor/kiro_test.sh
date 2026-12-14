@@ -387,34 +387,33 @@ cat > "$T/bin/curl" <<STUB
 #!/usr/bin/env bash
 cat >> "$T/headers"; echo "\$*" >> "$T/args"
 for a in "\$@"; do case "\$a" in
-  */repositories) echo '[{"id":7,"name":"widgets","http_url":"https://github.com/acme/widgets.git"}]' ;;
-  */measurements) [ -n "\${EMPTY_M:-}" ] && echo '[]' && continue; echo '[{"metrics":[{"repository_id":7,"commit.activity.rework.rate":2.5,"pr.merged.without.review.count":0}]}]' ;;
-  */incidents/search) echo '{"items":[{"title":"db down","issued_at":"2026-12-01T00:00:00Z","ended_at":null}]}' ;;
-  */pm/issues*) echo '[{"provider_key":"ABC-123","title":"Parser bug","issue_type":"bug","attributes":{"labels":[{"name":"l1"},{"name":"l2"},{"name":"l3"},{"name":"l4"},{"name":"l5"},{"name":"security"}]}}]' ;;
+  */agentic-advisor/grade) [ -n "\${FAIL_GRADE:-}" ] && exit 22
+    echo '{"decision_id":"d_1","repo":"widgets","grade":"MEDIUM","evidence":"rework 2.5%; ticket ABC-123: security label"}' ;;
 esac; done
 STUB
 SIG="$KIRO_HOME/agentic-advisor/kiro/signals.sh"
 signals_block() {
   local o; o="$(env -u LINEARB_API_TOKEN "$SIG" "$REPO" "fix ABC-123")"
-  grep -q '"name":"widgets"' <<<"$o" && grep -q '"commit.activity.rework.rate":2.5' <<<"$o" && grep -q 'db down' <<<"$o" \
-    && grep -q 'Parser bug' <<<"$o" && grep -q '"security"' <<<"$o" && grep -q 'saved-token' "$T/headers" && ! grep -q 'saved-token' <<<"$o" && [ "${#o}" -lt 3000 ]
+  grep -q '"repo":"widgets"' <<<"$o" && grep -q '"grade":"MEDIUM"' <<<"$o" && grep -q 'ABC-123: security' <<<"$o" \
+    && grep -q '"ticket_key":"ABC-123"' "$T/args" && grep -q 'acme/widgets.git' "$T/args" \
+    && grep -q 'saved-token' "$T/headers" && ! grep -q 'saved-token' <<<"$o" && [ "${#o}" -lt 3000 ]
 }
-check "signals.sh: repo, rework, incidents and ticket (risk labels kept) with the saved token, never printing it, under Kiro's 3,000 characters" signals_block
+check "signals.sh: one grade call with the repo and ticket, the saved token never printed, under Kiro's 3,000 characters" signals_block
 : > "$T/headers"
 env_wins() { LINEARB_API_TOKEN=env-token "$SIG" "$REPO" >/dev/null && grep -q 'x-api-key: env-token' "$T/headers" && ! grep -q saved-token "$T/headers"; }
 check "signals.sh: a token exported in the shell wins over the saved one" env_wins
-dormant() { EMPTY_M=1 "$SIG" "$REPO" | grep -q 'last 30 days: no activity'; }
-check "signals.sh: a successful empty measurements answer is no activity, not unavailable" dormant
+failed() { FAIL_GRADE=1 "$SIG" "$REPO" | grep -q 'unavailable: the grade call failed'; }
+check "signals.sh: a failed grade call is unavailable, not a calm repo" failed
 ADAPTER_SAVED="$ADAPTER"; ADAPTER="$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh"
 run trigger UserPromptSubmit ',"prompt":"fix ABC-123 in the parser"'
-prompt_signals() { [ "$rc" -eq 0 ] && grep -q 'agentic-advisor' <<<"$out" && grep -q '^LinearB signals' <<<"$out" && grep -q 'Parser bug' <<<"$out"; }
+prompt_signals() { [ "$rc" -eq 0 ] && grep -q 'agentic-advisor' <<<"$out" && grep -q '^LinearB signals' <<<"$out" && grep -q '"grade":"MEDIUM"' <<<"$out"; }
 check "prompt: Kiro's nudge comes with the LinearB figures from the hook" prompt_signals
 run trigger PreToolUse "$(edit src/app.py)"
-hold_signals() { [ "$rc" -eq 2 ] && grep -q '^LinearB signals' <<<"$err" && grep -q '"name":"widgets"' <<<"$err"; }
+hold_signals() { [ "$rc" -eq 2 ] && grep -q '^LinearB signals' <<<"$err" && grep -q '"repo":"widgets"' <<<"$err"; }
 check "hold: an edit held for the grade gets the LinearB figures too" hold_signals
 : > "$T/headers"
 run trigger PreToolUse "$(edit src/app.py)"
-hold_cached() { [ "$rc" -eq 2 ] && grep -q '"name":"widgets"' <<<"$err" && [ ! -s "$T/headers" ]; }
+hold_cached() { [ "$rc" -eq 2 ] && grep -q '"repo":"widgets"' <<<"$err" && [ ! -s "$T/headers" ]; }
 check "hold: the figures are fetched once per session (the prompt's fetch is reused)" hold_cached
 OTHER="$T/other"; git init -q "$OTHER"; git -C "$OTHER" remote add origin https://github.com/acme/other.git; : > "$T/args"
 run trigger PreToolUse "$(edit src/app.py | sed "s#$REPO/src/app.py#$OTHER/x.py#")"
@@ -425,7 +424,7 @@ run trigger UserPromptSubmit ',"prompt":"what does this repo do?"'
 no_fetch() { [ -z "$out" ] && [ ! -s "$T/headers" ]; }
 check "prompt: no code task, no nudge and no LinearB call" no_fetch
 run trigger UserPromptSubmit ',"prompt":"now fix ABC-124 in the parser"'
-later_ticket() { [ "$rc" -eq 0 ] && grep -q '^LinearB signals' <<<"$out" && grep -q 'issue_keys=ABC-124' "$T/args"; }
+later_ticket() { [ "$rc" -eq 0 ] && grep -q '^LinearB signals' <<<"$out" && grep -q '"ticket_key":"ABC-124"' "$T/args"; }
 check "prompt: a later prompt naming another ticket gets its figures without a second nudge" later_ticket
 : > "$T/args"
 LINEARB_AGENTIC_ADVISOR_ENABLED=false run trigger UserPromptSubmit ',"prompt":"fix ABC-125"' "sess_offsession1"

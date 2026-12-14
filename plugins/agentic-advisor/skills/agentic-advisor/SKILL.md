@@ -37,17 +37,17 @@ Example: `> LinearB: api-service — Raised effort (medium → high; rework 3.4%
 
 ## Access (read first)
 
-All signals come from LinearB's **public API** over `curl` — no MCP connector needed. The base URL defaults to `https://public-api.linearb.io`; on-prem or regional deployments override it with `LINEARB_API_URL`. Authentication is a single org-scoped token in the `LINEARB_API_TOKEN` environment variable (created in the LinearB UI: **Settings → API Tokens → Create API Token**). Set up shared values once (`Content-Type` is required even on GET). The token is fed to `curl` on stdin (`-H @-` plus `<<<"x-api-key: …"` on each call), never as an argument, so it can't show up in process listings:
+Every signal comes from **one LinearB endpoint**, `POST /api/v1/agentic-advisor/grade`, over `curl` — no MCP connector needed. LinearB grades the repo's health, the org's incidents, the ticket and the files' git counts on its side and returns the grade with its evidence; the thresholds live there, not in this skill. The base URL defaults to `https://public-api.linearb.io`; on-prem or regional deployments override it with `LINEARB_API_URL`. Authentication is a single org-scoped token in the `LINEARB_API_TOKEN` environment variable (created in the LinearB UI: **Settings → API Tokens → Create API Token**). The token is fed to `curl` on stdin (`-H @-` plus `<<<"x-api-key: …"`), never as an argument, so it can't show up in process listings:
 
 ```bash
 LB="${LINEARB_API_URL:-https://public-api.linearb.io}"; LB="${LB%/}"
 AUTH=(-H @- -H "Content-Type: application/json")
-set -o pipefail   # with curl -f, a failed request fails the whole pipeline instead of looking like "no rows"
+set -o pipefail   # with curl -f, a failed request fails the whole pipeline instead of looking like an answer
 ```
 
-**A failed call is not an empty result.** With `-f`, any HTTP 4xx/5xx or timeout makes `curl` exit non-zero (e.g. `curl: (22) The requested URL returned error: 401`). Treat that signal as **unavailable** — a failed repositories call is not "repo not found", a failed measurements call is not "dormant" — and **never grade LOW from missing data.** **HTTP 401/403 means the token is invalid or expired:** stop calling, grade **MEDIUM (signals unavailable)**, and tell the user to refresh `LINEARB_API_TOKEN`. The one exception: a 403 on a call reshaped from what this skill shows (e.g. two ids in `repository_ids`) is the token's scope refusing that shape, not an expired token — send it as shown instead.
+**A failed call is not a calm repo.** With `-f`, any HTTP 4xx/5xx or timeout makes `curl` exit non-zero. Then grade **MEDIUM (LinearB signals unavailable)** — **never LOW from missing data** — and continue. **HTTP 401/403 means the token is invalid or expired:** stop calling, grade MEDIUM, and tell the user to refresh `LINEARB_API_TOKEN`.
 
-**Token gate:** if `LINEARB_API_TOKEN` is empty, do **not** call — grade **MEDIUM** with the evidence `LINEARB_API_TOKEN not set`, print the verdict, then tell the user in one plain sentence that LinearB signals and usage reporting stay off until they add `LINEARB_API_TOKEN` to `~/.claude/settings.json` under `env` and restart Claude Code (see the plugin README). Then continue. Never block the task. The same token authenticates both these reads and the optional reporter hook. On any timeout or non-2xx, treat that one signal as unavailable rather than failing the task.
+**Token gate:** if `LINEARB_API_TOKEN` is empty, do **not** call — grade **MEDIUM** with the evidence `LINEARB_API_TOKEN not set`, print the verdict, then tell the user in one plain sentence that LinearB signals and usage reporting stay off until they add `LINEARB_API_TOKEN` to `~/.claude/settings.json` under `env` and restart Claude Code (see the plugin README). Then continue. Never block the task. The same token authenticates the grade call and the optional reporter hook.
 
 ## Before Gathering Signals (cheap exits)
 
@@ -55,33 +55,10 @@ Two checks that prevent wasted work — do them before any LinearB call:
 
 - **Not a code task → no grade at all.** If the task will not modify any file (reading or explaining code, answering a question, reviewing a doc, ticket or screenshot, drafting a reply or message in chat), don't grade it: print `> LinearB: <repo> — skipped (not a code task)`, call nothing, and work with your normal care. A grade measures the risk of a code change; a LOW here would wrongly tell you to go light on accuracy. If the task later turns into a file edit, run the sweep then, before the first edit.
 - **Trivial code edit → LOW, skip everything.** If the task edits any file but changes **no code behavior** (code comments, doc files, formatting/whitespace, a pure rename), skip signal gathering entirely: effort is **LOW**, add no defensive guards (there's no logic to protect), and don't call LinearB at all — this holds **even on a fragile repo**. Anything that changes behavior is **not** trivial and warrants the sweep below — note that a **constant-value change counts as behavioral** (e.g. a timeout, retry count, or feature-flag default), as does any conditional or logic edit.
-- **Already graded recently → reuse (persistent 24h cache).** The repo-level verdict is daily-stable, so compute it at most **once per repo per ~24h**, not once per task/session — this is the main token/time saver. Cache file, keyed by repo root:
-
-  ```text
-  # repo-hash = first 12 chars of the sha1 (shasum on macOS, sha1sum on Linux) of the repo root, plus the API URL
-  # when it isn't the prod default, so grades from different LinearB environments never mix
-  root="$(git -C "<cwd>" rev-parse --show-toplevel)"; api="${LINEARB_API_URL:-https://public-api.linearb.io}"; api="${api%/}"
-  key="$root"; [ "$api" = "https://public-api.linearb.io" ] || key="$root|$api"
-  h="$(printf '%s' "$key" | { if command -v shasum >/dev/null 2>&1; then shasum; else sha1sum; fi; } | cut -c1-12)"
-  d="${XDG_CACHE_HOME:-$HOME/.cache}/agentic-advisor/verdicts"   # private per-user dir
-  # Claude Code's sandbox blocks writes to ~/.cache ("operation not permitted"); its $TMPDIR is per user and writable
-  (umask 077; mkdir -p "$d") 2>/dev/null && ( : > "$d/.w.$$" ) 2>/dev/null && rm -f "$d/.w.$$" || d="${TMPDIR:-/tmp}/agentic-advisor-verdicts-$(id -u)"
-  (umask 077; mkdir -p "$d") 2>/dev/null; [ -O "$d" ] || d=""   # a folder someone else made is not safe to write in
-  f="${d:+$d/$h.json}"   # empty: no safe cache folder, so skip the cache this time
-  cat "$f" 2>/dev/null   # read BEFORE any LinearB call
-  ```
-  - **On a hit** (file exists, **is owned by you** — check `[ -O "$f" ]` and ignore it otherwise, since a cache file someone else wrote could fake a LOW grade — AND `computed_at` is within the last 24h — or the file's mtime is <24h old): **skip the repo-health LinearB calls** (repo list, measurements, incidents/search) and reuse `repo_effort`/`repo_evidence` **as the repo-health axis only**. You MUST still grade **task-complexity and change-area (files) fresh for the current task**, then combine — the cache replaces the phase-1 *data*, NOT the final verdict. Note it — **keep the standard verdict shape** so the reporter still captures the decision: `LinearB: <repo> — <Raised|Reduced|Kept> effort (<levels>; repo-health cached <N>h ago; task + files fresh)`. (The ticket lookup under Task Complexity is per task, not repo health, so it still runs on a hit.)
-  - **On a miss/stale:** compute the repo-health verdict fresh, then **write the cache atomically** (a per-process temp file then `mv` — atomic on the same filesystem, and the `$$` suffix means two concurrent sessions never share a temp file):
-    ```text
-    [ -n "$f" ] && printf '%s' '{"repo":"<name>","repo_id":<id>,"repo_effort":"<LOW|MEDIUM|HIGH>","repo_evidence":"<real figures>","computed_at":"<ISO-8601 UTC>"}' > "$f.$$.tmp" && mv -f "$f.$$.tmp" "$f"
-    ```
-  - **Recompute (ignore cache) if:** it's older than 24h, you just merged/deployed to this repo, or a serious incident may have landed.
-  - **⚠️ The cache stores ONLY the repo-health verdict (phase 1: rework / incidents / unreviewed merges) — daily-stable and task-independent. It does NOT store the final combined effort.** Both **change-area (file fix/revert + ownership)** and **task-complexity** are per-task and are **NEVER cached** — recompute them every task and combine `max(cached repo-health, fresh task-complexity, fresh change-area)`. So a **different task on the same repo within 24h** reuses only the cheap repo-health part and still re-grades the task-specific axes → correct effort for the new task. A cached-calm repo can still surface a HIGH task or file finding.
-  - (Within a single session you may also just reuse the verdict from earlier in the conversation without re-reading the file — same 24h logic applies, and only if `LINEARB_API_URL` hasn't changed since.)
 
 ## Repo Resolution
 
-Infer the repo from the current working directory's git remote, and look it up by that **exact URL** (`http_url`). The API returns only that repository; an Agentic Advisor key may not list the others:
+Infer the repo URL from the current working directory's git remote (LinearB matches it exactly), and the ticket key from the prompt or the branch:
 
 ```bash
 raw="$(git -C "<cwd>" config --get remote.origin.url 2>/dev/null)"
@@ -93,68 +70,34 @@ case "$raw" in
   *)           url="$raw" ;;
 esac
 case "$url" in *.git) : ;; *) url="${url%/}.git" ;; esac
-rest="${url#*://}"; host="${rest%%/*}"   # drop user:token@ so a credential is never matched or passed to jq
+rest="${url#*://}"; host="${rest%%/*}"   # drop user:token@ so a credential is never sent
 case "$host" in *@*) url="${url%%://*}://${host##*@}${rest#"$host"}" ;; esac
-
-curl -fsS -m 20 -G "${AUTH[@]}" <<<"x-api-key: ${LINEARB_API_TOKEN}" --data-urlencode "http_url=$url" "$LB/api/v1/repositories" \
-  | jq -r --arg u "$url" '
-      map(select((.http_url // "" | sub("://[^/@]*@"; "://") | ascii_downcase) == ($u | ascii_downcase))) | .[0]
-      | if . == null then empty else {id, name, http_url} end'
+key='<ABC-123>'   # single quotes: a pasted key never expands. From the prompt, else: git -C "<cwd>" branch --show-current | grep -oE '[A-Za-z][A-Za-z0-9]+-[0-9]+' | head -1
+key="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
+[[ "$key" =~ ^[A-Z][A-Z0-9]+-[0-9]+$ ]] || key=""   # only a strict ticket key is sent
 ```
 
-Store `repo_id` (`.id`). **Empty output from a successful call = not found** → fall back to org-level incidents only; don't block. Treat a miss as "resolution failed", not "healthy".
+## Signal Gathering (the grade call)
 
-## Signal Gathering
-
-Run both reads (repo health + incidents) and feed the results into the **Effort Level** logic below.
-
-**Repo health / rework (`POST /api/v2/measurements`).** Compute a 30-day window (portable across macOS/Linux); `time_ranges` is **required**:
+One call grades the repo's health (rework, unreviewed merges), the org's incidents and the ticket. **If the prompt already names the files you'll edit, run `git-facts.sh` on them (phase 2) before this call and send `$facts` in it: one call, one verdict, no second call.** Otherwise leave `$facts` empty now and send the files later in phase 2. `$effort` is the `effort=` value from your first Bash call:
 
 ```bash
-before="$(date -u +%F)"; after="$(date -u -v-30d +%F 2>/dev/null || date -u -d '30 days ago' +%F)"
-# `repository_ids` below is REQUIRED and already solves the pagination cap — it fetches THIS
-# repo directly. Do NOT drop it, and do NOT "rediscover" the cap with limit/page_size/offset;
-# that path is a known dead end (querystring `limit` is ignored). Just send this payload as-is.
-curl -fsS -m 25 "${AUTH[@]}" <<<"x-api-key: ${LINEARB_API_TOKEN}" -X POST "$LB/api/v2/measurements" -d '{
-  "group_by": "repository",
-  "repository_ids": [<repo_id>],
-  "requested_metrics": [
-    {"name": "commit.activity.rework.rate"},
-    {"name": "pr.merged.without.review.count"}
-  ],
-  "time_ranges": [{"after": "'"$after"'", "before": "'"$before"'"}]
-}' | jq --argjson id <repo_id> '.[0].metrics[] | select(.repository_id == $id)'
+body="$(jq -cn --arg u "$url" --arg k "$key" --arg e "$effort" --arg f "${facts:-}" '{repo_url: $u}
+  + (if $k == "" then {} else {ticket_key: $k} end) + (if $e == "" then {} else {current_effort: $e} end)
+  + (if $f == "" then {} else ($f | fromjson) as $g | {files: [$g.files[].path], git: $g} end)')"
+curl -fsS -m 15 "${AUTH[@]}" <<<"x-api-key: ${LINEARB_API_TOKEN}" -X POST "$LB/api/v1/agentic-advisor/grade" -d "$body" \
+  | jq -c '{decision_id, repo, grade, evidence}'
 ```
 
-- **Scope the request with the top-level `repository_ids: [<repo_id>]` — this is REQUIRED, not optional.** Without it the API returns only a **capped page (~25 repos)**; any repo outside that page comes back with **no matching row**, which the skill would misread as "signals unavailable → MEDIUM" and **silently under-grade a genuinely HIGH repo**. (The *nested* `filters.repository_ids` is the field that's ignored — use the **top-level** `repository_ids`. Keep the client-side `select(.repository_id == $id)` as a guard.) **If the call succeeded (no curl error) and the filtered result is empty, the repo genuinely has no activity in the window** (dormant) — treat rework as absent and lean LOW on the repo axis; do **not** go hunting through pagination/`limit`, `repository_ids` is authoritative.
-- **One repo per call.** `repository_ids` holds exactly one id; when the task spans several repos, make one call per repo. The API token refuses more than one id with a 403.
-- `commit.activity.rework.rate` **is the rework percentage already** (server-side `rework.count / total_changes * 100`) — use it directly, do not divide again; if `null`, skip the rework signal.
-- `pr.merged.without.review.count > 0` = unreviewed-merge risk signal.
-- An **unknown metric name returns `0`, not an error** (a metric that's `0` across every repo means the name is wrong).
-
-**Incidents — org-level (`POST /api/v1/incidents/search`).** Incidents are org-scoped and usually untagged to a repo (PM/Jira-derived ones carry no repository), so a repo-filtered search typically returns nothing — query org-level and judge relevance from titles:
-
-```bash
-curl -fsS -m 25 "${AUTH[@]}" <<<"x-api-key: ${LINEARB_API_TOKEN}" -X POST "$LB/api/v1/incidents/search" -d '{
-  "limit": 50, "sort_by": "issued_at", "sort_dir": "desc"
-}' | jq '.items[] | {title, issued_at, ended_at, status}'
-```
-
-`limit=50` returns them all for a typical org (including old-but-open ones, `ended_at: null`). This endpoint can be slow → **retry once** on timeout. Only pass `repository_urls` (a JSON array) with the exact stored `.git` URL — a mismatch can error rather than return empty.
+- `grade` (LOW/MEDIUM/HIGH) is the repo-health axis — repo, incidents and ticket combined, plus the files when sent — and `evidence` names what drove it, with the real figures. Use `repo` as the repo name in the verdict (fall back to the remote's name when it's null).
+- **Keep `decision_id`** and send it with the phase-2 call, so LinearB links the two grades of one task.
+- **On any failure** the grade is **MEDIUM (LinearB signals unavailable)**; the files can still be graded locally in phase 2. Don't retry.
 
 ## Effort Level
 
-The signals pick **one effort level** — LOW / MEDIUM / HIGH — that the agent **must genuinely apply** to the work. It is not a mechanical/reasoning-budget setting on the model; it's a binding directive on how much care to put into the change — diff size, tests, guards, edge-case handling, and how carefully you reason before editing. Treat it as binding, not advisory: actually work at the level the skill assigns (lighter on LOW, more thorough on HIGH). This is the only scale; "risk" is just the evidence behind it. Apply judgment across the combined signals. Incidents are org-level; weight a recent serious org incident even if it can't be tied to the repo.
+The grade picks **one effort level** — LOW / MEDIUM / HIGH — that the agent **must genuinely apply** to the work. It is not a mechanical/reasoning-budget setting on the model; it's a binding directive on how much care to put into the change — diff size, tests, guards, edge-case handling, and how carefully you reason before editing. Treat it as binding, not advisory: actually work at the level the skill assigns (lighter on LOW, more thorough on HIGH). This is the only scale; "risk" is just the evidence behind it.
 
-| Effort | Signals (repo health) |
-| --- | --- |
-| **LOW** | Healthy: no open incidents, rework under 6%, no unreviewed merges, no recent serious incidents |
-| **MEDIUM** | Mild concern OR signals unavailable: rework 6-7%, a few unreviewed merges, 1-2 recent incidents — or LinearB data is missing/errored (default when we can't tell) |
-| **HIGH** | Fragile: rework above 7%, recent serious incident, many unreviewed merges, or a known incident in this repo's area |
-
-The rework bands match **LinearB's own benchmark** (ELITE <3% and STRONG 3-6% → LOW; FAIR 6-7% → MEDIUM; NEEDS FOCUS >7% → HIGH) — not arbitrary cutoffs. Effort = the **highest-firing signal**: e.g. rework 8% alone is HIGH even with no incidents, and one serious open incident is HIGH even if rework is tiny.
-
-LOW effort is the reward for *confirmed* health — it requires positive evidence the repo is calm. When signals are missing or a tool errors, do **not** assume healthy: fall back to **MEDIUM** and continue (never block the task).
+LOW effort is the reward for *confirmed* health — LinearB only grades LOW with positive evidence the repo is calm. When the call fails, do **not** assume healthy: fall back to **MEDIUM** and continue (never block the task).
 
 ### Effort Change (what the verdict says)
 
@@ -170,30 +113,14 @@ Then work at the grade's level as described below.
 
 Repo health + file history tell you how **fragile the ground** is — not how **hard the task** is. A calm repo (LOW health signals) can still host a demanding change, and that change deserves care *regardless* of how healthy the repo is. Grading purely from repo signals **under-invests on big tasks in calm repos** — the agent goes light and the human ends up fixing the output.
 
-So also grade the **task itself** — from the prompt + your plan (plus the optional one-call ticket lookup below):
+So also grade the **task itself** — from the prompt + your plan (LinearB grades the ticket itself, see below):
 - **Scope/size** — one-line tweak vs a multi-file feature; how much *new* logic.
 - **Breadth** — one module vs many; **multiple repos/services** (cross-repo work is inherently higher: coordination + consistency across boundaries).
 - **Logic difficulty** — algorithms, concurrency, shared state, data migrations, auth, money — error-prone by nature.
 - **Ambiguity/constraints** — vague requirements, many edge cases, backward-compat / performance / security constraints.
 - **Blast radius** — touching shared/foundational code many things depend on.
 
-**Ticket context (optional, one call).** If the prompt or the current git branch contains a ticket key (e.g. `ABC-123`), fetch that ticket from LinearB's PM data and use it as extra evidence for this axis. **Run it as part of the sweep, together with the repo-health calls (or right after a cache hit), before printing the verdict**, so the ticket is already in the grade the verdict line states. It returns metadata only (no description), and only when the org has a PM integration connected:
-
-```bash
-key='<ABC-123>'   # single quotes: a pasted key never expands. From the prompt, else: git -C "<cwd>" branch --show-current | grep -oE '[A-Za-z][A-Za-z0-9]+-[0-9]+' | head -1
-key="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"   # lookups are case-sensitive
-[[ "$key" =~ ^[A-Z][A-Z0-9]+-[0-9]+$ ]] || key=""            # only a strict ticket key reaches the command
-[ -n "$key" ] && curl -fsS -m 15 "${AUTH[@]}" <<<"x-api-key: ${LINEARB_API_TOKEN}" "$LB/api/v1/pm/issues?issue_keys=$key&limit=1" \
-  | jq -c '.[0] // empty | {key: .provider_key, title, type: .issue_type, state: .issue_state,
-           priority: ([.attributes.fields[]? | select(.id=="priority") | .value[0]][0]),
-           points: .properties.story_points, labels: [.attributes.labels[]?.name]}'
-```
-
-- **Raise, never lower.** Priority `Highest`/`Critical`/`Blocker`, or type `bug`/`incident`/`hotfix`, means the task is at least **MEDIUM**; a `Highest`/`Critical` bug or incident means **HIGH**. A large estimate (`points` >= 8) raises the task axis one notch. A `Low` priority or small estimate never lowers the grade below what the prompt and repo already show.
-- **Name it in the verdict** when it drove the grade, e.g. `… Raised effort (medium → high; repo calm — rework 1.2% — but ticket ABC-123 per LinearB: Highest-priority bug)`.
-- **Freshness:** ticket data comes from LinearB's Jira sync and can lag Jira slightly. Treat it as a hint; that's also why it only ever raises the grade.
-- **Labels:** a `security`, `incident`, `hotfix`, `migration` or `breaking` label means the task is at least **MEDIUM**; any other label is context only.
-- **HTTP 401/403 → the token rule in Access applies** (grade MEDIUM, tell the user to refresh `LINEARB_API_TOKEN`), even on a cache hit, where this may be the only call. **Empty output, any other failure, or no key → ignore it** and grade the task from the prompt as usual. Never block, and don't retry.
+**Ticket context.** The ticket key you send is graded by LinearB in the same call (priority, type, labels, estimate); it only ever raises the grade. When it drove the grade, `evidence` names it: keep that in the verdict.
 
 Same LOW/MEDIUM/HIGH scale: **LOW** = small, localized, well-specified, little logic; **MEDIUM** = a normal feature/fix (several files, real logic, a few edge cases); **HIGH** = large, cross-cutting, multi-repo, tricky, ambiguous, or high blast-radius.
 
@@ -203,72 +130,47 @@ Same LOW/MEDIUM/HIGH scale: **LOW** = small, localized, well-specified, little l
 
 ## Change-Area Signals (phase 2, file-grained)
 
-Repo-level signals miss a **hot file in a calm repo** (one churny module in an otherwise-quiet repo). This phase sharpens the verdict using **local git history on the exact paths you're about to touch** — free (no network), fast, and at the file resolution LinearB can't give (the measurements API has no file filter).
+Repo-level signals miss a **hot file in a calm repo** (one churny module in an otherwise-quiet repo). This phase sharpens the verdict using **local git history on the exact paths you're about to touch** — free (no network), fast, and at a file resolution LinearB's repo metrics don't have.
 
 Two-phase by design: the repo-health sweep above runs at task start; **this runs later, once you know which files the change will touch** (during planning, before editing).
 
 **Gate (keep it lean — skip otherwise):** run this only when the edit is **non-trivial** AND either the repo already graded **MEDIUM/HIGH**, or the target paths hit the **sensitive surface** (auth, payments/billing, DB migrations, concurrency/locking, public API, security/crypto). A routine edit to a healthy repo skips phase 2 entirely.
 
-**Server grade first.** Collect the counts with the `git-facts.sh` script in this skill's base directory (local git only; it prints counts and shares, never names or emails), then send them to LinearB's grade endpoint with the repo URL from Repo Resolution:
+**Always collect the counts with `git-facts.sh` first**, even when LinearB was unreachable: it is the only git read for phase 2 (it follows renames, applies `.mailmap`, flags shallow clones; local git only, counts and shares, never names or emails). If you sent them in the first grade call (files named in the prompt), you're done: don't call again. Otherwise send them now in the grade call from Signal Gathering, adding the stage-1 `decision_id` (skip the call when LinearB already failed or the token is unset):
 
 ```bash
 facts="$(bash "<skill base directory>/git-facts.sh" "<cwd>" <paths relative to the repo root>)"   # at most 20 paths
+# then rerun the grade call from Signal Gathering, with `+ {decision_id: "<from stage 1>"}` added to the body
 ```
 
-```bash
-body="$(jq -cn --arg u "$url" --arg k "$key" --arg e "$effort" --argjson g "$facts" '{repo_url: $u, files: [$g.files[].path], git: $g}
-  + (if $k == "" then {} else {ticket_key: $k} end) + (if $e == "" then {} else {current_effort: $e} end)')"
-curl -fsS -m 10 "${AUTH[@]}" <<<"x-api-key: ${LINEARB_API_TOKEN}" -X POST "$LB/api/v1/agentic-advisor/grade" -d "$body" \
-  | jq -c '{grade, evidence}'
-```
+- **On success**, `grade` is repo health and the files combined, and `evidence` names the risky file: use it in place of your own repo-health and change-area grades, still combined with your task-complexity grade (`max`). Run the owner-name lines below only when you need a name for the verdict.
+- **On any failure** (non-2xx, timeout, `git-facts.sh` error), grade each file yourself from `$facts` with these rules, starting from MEDIUM (signals unavailable), and apply every one that fires:
+  1. **Not your file → one level up** (MEDIUM → HIGH): `my_share` is ~0 **and** `my_last_commit_weeks` is null. Say so in the verdict (`not your file, owner ~X%`). Skip this rule when `my_share` is null (no git identity).
+  2. **Heavy rework → HIGH**: many existing lines removed in 90 days (`deleted_90d`), judged in absolute lines, not ratio (see the reading rules below).
+  3. **Shallow clone (`"complete": false`) → never below MEDIUM**: its counts miss older history, so they can't show a calm file.
+  4. **Never LOW** because the call failed.
+  `commits` covers 52 weeks, not 90 days; `fix_commits_90d` alone never raises.
 
-- `$key` is the ticket key from Task Complexity (empty if none); `$effort` is the `effort=` value from your first Bash call.
-- **On success**, `grade` (LOW/MEDIUM/HIGH) is the repo-health and change-area axes combined, and `evidence` names what drove it: use it in place of your own repo-health and change-area grades, still combined with your task-complexity grade (`max`). Skip the probes below, except the two blame/author lines when you need an owner's name for the verdict.
-- **On any failure** (non-2xx, timeout, `git-facts.sh` error), the endpoint isn't available to you: grade the files yourself from the same `$facts` (`deleted_90d`, `commits`, `fix_commits_90d`, `top_owner_share`, `my_share`, `my_last_commit_weeks`) with the reading rules below (`commits` covers 52 weeks, not 90 days), or run the probes. Never grade LOW because this call failed.
-- `"complete": false` in `$facts` means a shallow clone: its counts miss older history, so it can never show a calm file; the server handles it, and without the server grade the files at least MEDIUM.
-
-**Probes — count-only, scoped to the paths you'll edit:**
+**Owner names (optional, for the verdict only):** `git-facts.sh` gives shares, not names. When you name an owner, read it locally and never send it anywhere:
 
 ```text
-# rewritten-code churn (PRIMARY, message-independent): how much EXISTING code was
-# reworked in these files over 90d. New work is mostly ADDED lines; rework rewrites/
-# deletes existing lines, so DELETED lines are the fragility shape — a local proxy of
-# LinearB's own rework metric, which the repo API can't give per-file.
-git log --since=90.days --numstat --pretty=format: -- <paths> \
-  | awk 'NF>=2 && $1!="-" {a+=$1; d+=$2} END{printf "added=%d deleted=%d\n", a, d}'
-# commit count touching these files in 90d (churn CONTEXT, not fragility on its own)
-git log --oneline --since=90.days -- <paths> | wc -l
-# fix/revert-WORDED commits (WEAK corroborating hint only — greps commit MESSAGES, so it
-# misses "update"/"wip"/"address comments" and over-matches substrings like prefix/suffix):
-git log --oneline --since=90.days -i --grep=revert --grep=hotfix --grep=rollback --grep=fix -- <paths> | wc -l
-# ownership + MY familiarity (mimics gitstream "code experts", scored locally) — run on the PRIMARY target file:
-#   knowledge = who owns the lines (blame);  activity = who maintains it now (recent commits);
-#   familiarity = is any of that ME? (my own git identity vs the owners/authors)
-#   SKIP for a NEW / uncommitted file (not yet in HEAD): `git blame` errors and there's no
-#   history to read — ownership is simply N/A for a file you're creating, so omit this signal.
-git blame -w -M --line-porcelain HEAD -- <file> | grep '^author ' | sed 's/^author //' | sort | uniq -c | sort -rn | head   # top line-owners (by name)
-git log --no-merges --since='52 weeks ago' --format='%an' -- <file> | sort | uniq -c | sort -rn | head                       # recent authors (52wk)
-# my familiarity (me = my git email): my share of current lines, and my commits on it in 52wk
-me="$(git config user.email)"   # EMPTY -> skip the familiarity probes: no identity is not "unfamiliar"
-git blame -w -M --line-porcelain HEAD -- <file> | awk -v me="<$me>" '/^author-mail /{t++; if($2==me)m++} END{printf "mine=%d total=%d\n", m, t}'
-git log --no-merges --since='52 weeks ago' --format='%ae' -- <file> | grep -Fxc "$me"   # my commits on it in 52wk
+git blame -w -M --line-porcelain HEAD -- <file> | grep '^author ' | sed 's/^author //' | sort | uniq -c | sort -rn | head -3   # top line-owners
+git log --no-merges --since='52 weeks ago' --format='%an' -- <file> | sort | uniq -c | sort -rn | head -3                       # recent authors (52wk)
 ```
 
-**Emit only the counts** into your reasoning — never read or paste the raw logs (wasteful and unnecessary; the integers are the signal).
+**Emit only the counts** into your reasoning — never paste raw logs (wasteful and unnecessary; the integers are the signal).
 
 **Read — rewritten-code churn is the fragility signal; raw churn is context; fix/revert wording is only a weak hint.**
 - **Rewritten/deleted lines = primary signal.** A file where lots of **existing** code keeps being deleted/rewritten over 90d is being reworked = genuinely fragile → raise change-area effort. Judge by **absolute deleted lines** (with the commit count), **not ratio alone**: a high delete-ratio on tiny absolute churn (version bumps in `setup.py`/`package.json`, formatting) is noise, not rework. Pure growth (mostly **added** lines, few deletions) is healthy feature work, not fragility.
 - **Raw commit count = context only, not auto-HIGH.** High churn means "active area — coordinate, expect in-flight changes"; it *amplifies* when paired with heavy rewritten-line churn or repo rework, but by itself does **not** force HIGH (busy ≠ fragile).
 - **fix/revert-worded commits = weak corroboration only.** It greps commit **messages**, so it **misses** fragility when devs don't write "fix"/"revert" (they write "update", "wip", "address comments") and **over-counts** on substrings/PR-body text. Never raise effort on it alone — use it only to corroborate the rewritten-line signal. (Empirically: files heavily rewritten often show 0 fix/revert words, while a low-churn file can show several.)
 
-**Read — ownership tells you whose code this is (amplifier), and whether it's *yours* (the code-experts raiser).** From the ownership probes, for the primary target file:
-- **Familiarity (mine)** = my blame line-share (`mine/total` from the awk) + my 52wk commit count — am *I* an owner/maintainer of this file, or a stranger to it?
-- **Concentration** = the top blame author's share of lines (one author owning most of it = few people understand it — bus-factor-ish).
-- **Owner-maintenance coupling** = is that top line-owner *also* in the 52-week recent-activity list?
-- **Diffusion** = count of distinct recent authors.
+**Read — ownership tells you whose code this is (amplifier), and whether it's *yours* (the code-experts raiser).** From `$facts`, for the primary target file:
+- **Familiarity (mine)** = `my_share` (my blame line-share) + `my_last_commit_weeks` (my most recent commit on it) — am *I* an owner/maintainer of this file, or a stranger to it?
+- **Concentration** = `top_owner_share`, the top other author's share of lines (one author owning most of it = few people understand it — bus-factor-ish).
 
 How to use it:
-- **Familiarity → the one raiser here (unfamiliar only).** **Skip it entirely when `me` is empty** (no git identity configured) — a missing identity makes every file look like 0% mine, which is not evidence of unfamiliarity. Otherwise: if my share is negligible (~0) **and** I have no 52wk commits on the file, I'm **editing someone else's code** → raise change-area effort **one notch** (LOW→MEDIUM, MEDIUM→HIGH — not an automatic jump to HIGH) and name the owner in the verdict: `not your code — primary owner A (~X% of lines)`. If ownership is instead **diffuse with no dominant owner** and it isn't mine either → same one-notch raise (no expert to lean on). **One-directional:** if it *is* mine (I own a share, or have recent commits), that **never lowers** the grade — it just doesn't raise.
+- **Familiarity → the one raiser here (unfamiliar only).** **Skip it entirely when `my_share` is null** (no git identity configured) — a missing identity makes every file look like 0% mine, which is not evidence of unfamiliarity. Otherwise: if `my_share` is ~0 **and** `my_last_commit_weeks` is null (no commit of mine in 52wk), I'm **editing someone else's code** → raise change-area effort **one notch** (LOW→MEDIUM, MEDIUM→HIGH — not an automatic jump to HIGH) and name the owner in the verdict: `not your code — primary owner A (~X% of lines)`. If ownership is instead **diffuse with no dominant owner** and it isn't mine either → same one-notch raise (no expert to lean on). **One-directional:** if it *is* mine (I own a share, or have recent commits), that **never lowers** the grade — it just doesn't raise.
 - **Concentrated + top owner NOT in the recent-activity list** → the concentrated knowledge isn't being actively maintained *on this file*. Treat as a caution factor **only when paired with fragility** (fix/revert density or repo rework) — on its own it's ambiguous (could just be settled, stable code, exactly like high churn). When it does apply: lean additive, add tests, and ask before a broad refactor.
 - **High diffusion** (many recent hands) → coordination surface → slight caution up.
 - **⚠️ Wording is non-negotiable:** "not recently active *on this file*" is **NOT** "left the company." git (and gitstream) cannot see employment status, and there is no cheap local active-employee source — so **never state or imply that an owner departed**. Report only what git shows: e.g. `owner: A ~90% of lines, not active on this file in 52wk`. Do not name a person as "gone."
@@ -283,7 +185,7 @@ How to use it:
 
 Phase 2 was only ever deferred because it needs the target file paths. So:
 
-- **If the target file(s) are already known at task start** — named in the prompt, or unambiguous from cwd — run the phase-2 probe **together with the repo sweep** and fold both into **one combined verdict line** (no separate follow-up):
+- **If the target file(s) are already known at task start** — named in the prompt, or unambiguous from cwd — run `git-facts.sh` first and send its counts in the **one** grade call, then print **one combined verdict line** (no separate follow-up):
   ```text
   > LinearB: <repo> — <Raised|Reduced|Kept> effort (<levels>; rework X% <tier>; target <file>: ~N lines rewritten/90d) — <what you'll do>.
   ```
@@ -331,7 +233,7 @@ HIGH effort — repo looks fragile, be careful:
 
 ## Human-Facing Note
 
-The moment the **repo sweep** (including the ticket lookup, if any) returns — and **before any other tool call, and before spawning any Explore/subagent, reading, searching, `ls`/`find`, or editing code** — your next step MUST be the `printf '%s\n' '> LinearB: …'` Bash call from the Output contract, printing this exact verdict line (starting with `> `). Use `printf`, not `echo`, and nothing else in that call; a hook shows the line to the user. Do not paraphrase it into prose like "LOW effort signals confirmed". This is the **repo-level verdict**; it is fully knowable from the sweep alone, so nothing else may happen first. Format:
+The moment the **grade call** returns — and **before any other tool call, and before spawning any Explore/subagent, reading, searching, `ls`/`find`, or editing code** — your next step MUST be the `printf '%s\n' '> LinearB: …'` Bash call from the Output contract, printing this exact verdict line (starting with `> `). Use `printf`, not `echo`, and nothing else in that call; a hook shows the line to the user. Do not paraphrase it into prose like "LOW effort signals confirmed". This is the **repo-level verdict**; it is fully knowable from the sweep alone, so nothing else may happen first. Format:
 
 ```text
 > LinearB: <repo> — <Raised|Reduced> effort (<current> → <new level>; <evidence>) — <what you will do differently>
@@ -343,7 +245,7 @@ Rules:
 - `<evidence>` = the actual figures (rework %, unreviewed merges, incident note), not a summary.
 - The `— <what you will do differently>` clause is required for MEDIUM/HIGH grades, optional for LOW.
 - Emit it once, as the first line, before any exploration.
-- **Fold phase 2 into this line when the target file is already known** (named in the prompt or obvious from cwd): run its probe alongside the sweep and include the file finding in this same verdict, e.g. `… Raised effort (medium → high; rework 9.5% NEEDS FOCUS; target PaymentForm.tsx: ~140 lines rewritten/90d over 6 commits) — …`. See "Prefer running phase 2 with phase 1" above. Only when the file can't be known without exploring do you emit this repo-level line first and add the phase-2 line after exploration (before the first edit). Never delay this repo-level verdict to wait on exploration.
+- **Fold phase 2 into this line when the target file is already known** (named in the prompt or obvious from cwd): send its counts in the same grade call and include the file finding in this same verdict, e.g. `… Raised effort (medium → high; rework 9.5% NEEDS FOCUS; target PaymentForm.tsx: ~140 lines rewritten/90d over 6 commits) — …`. See "Prefer running phase 2 with phase 1" above. Only when the file can't be known without exploring do you emit this repo-level line first and add the phase-2 line after exploration (before the first edit). Never delay this repo-level verdict to wait on exploration.
 
 Concrete examples (fill in the real repo name and actual figures):
 
@@ -361,10 +263,7 @@ Keep this skill lightweight. Do not print a full report unless the user asks for
 ## Error Handling
 
 - **No `LINEARB_API_TOKEN`** → grade MEDIUM, say `LINEARB_API_TOKEN not set` in the verdict, tell the user how to set it (one sentence), continue. Never block. Users otherwise mistake a silent MEDIUM for a working setup.
-- If the repository lookup times out or the repo isn't found → run org-level incidents only; don't block.
-- `POST /api/v1/incidents/search` can be slow → **retry once** before marking incidents unknown.
-- Only pass `repository_urls` with the exact `.git` URL — a mismatch can error rather than return empty.
-- If measurements fails or returns nulls → skip the rework/quality signals and lean on incidents — a failed call is *unavailable*, so it can never support LOW.
-- **HTTP 401/403 = invalid or expired token** → stop calling, grade MEDIUM (signals unavailable), and tell the user to refresh `LINEARB_API_TOKEN`. A 403 on a reshaped call (e.g. several `repository_ids`) is a scope refusal: resend it as this skill shows.
-- A metric that is `0` across **every** repo in the response usually means a wrong metric name, not a healthy org — recheck the name.
+- **The grade call fails** (timeout, 5xx, 503 while the endpoint isn't live in an environment) → grade MEDIUM, `LinearB signals unavailable`; still grade the files locally from `git-facts.sh`.
+- **HTTP 401/403 = invalid or expired token** → stop calling, grade MEDIUM (signals unavailable), and tell the user to refresh `LINEARB_API_TOKEN`.
+- **HTTP 400** → the body broke the contract (e.g. `files` not matching `git.files`); fix the body once, else treat as a failure.
 - Never block, throw, or refuse the code task because LinearB signals are unavailable.
