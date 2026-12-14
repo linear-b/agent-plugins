@@ -20,7 +20,7 @@ for path in "$@"; do
   fixes="$(g log --no-merges --since='90 days ago' -i -E --grep='(^|[^a-z])(fix|hotfix|revert|rollback)' \
     --format=%H -- "$path" | wc -l | tr -d ' ')"
 
-  top=null; mine=null
+  top=null; mine=null   # a file not in HEAD (new) has no owners, mine included
   if g cat-file -e "HEAD:$path" 2>/dev/null; then
     # Lines per author email, bots left out
     shares="$(g blame -w -M --line-porcelain HEAD -- "$path" 2>/dev/null \
@@ -32,7 +32,6 @@ for path in "$@"; do
       [ -n "$me" ] && mine="$(awk -v me="$me" -v t="$total" '$2 == me {m = $1} END {printf "%.3f", m / t}' <<<"$shares")"
     fi
   fi
-  # A file not in HEAD (new) has no owners, mine included
 
   last=null
   if [ -n "$me" ]; then
