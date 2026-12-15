@@ -20,6 +20,7 @@
 
 - Coding activity: a commit goes to the right repo in more commands: with an apostrophe in a shell comment, `git --git-dir`/`--work-tree`, an escaped path after `git -C`, a `cd` after `popd`, nested subshells, or a commit folder that is deleted later.
 - Coding activity: a call that a hook, a permission rule or the user stopped claims no commit made meanwhile, and a failed commit in a command that also pushed isn't counted.
+- Two repos graded at the same moment are both recorded: their events get distinct times.
 - Coding activity: active time is right after a conversation is compacted.
 - The token is masked if a server's error response repeats it, so it can't reach `report.log`.
 

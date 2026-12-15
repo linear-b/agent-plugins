@@ -241,8 +241,9 @@ def test_every_verdict_of_one_printf_is_reported(box):
         box, user("fix", 0), assistant(1, use("k1", "Skill", skill=SKILL)), assistant(2, use("v", "Bash", command=both))
     )
     run(box)
-    sent = {e["tags"]["repo"]: e["tags"]["effort_level"] for e in events(box, 3, "effort_decision")}
-    assert sent == {"widgets": "HIGH", "gadgets": "LOW"}
+    decisions = events(box, 3, "effort_decision")
+    assert {e["tags"]["repo"]: e["tags"]["effort_level"] for e in decisions} == {"widgets": "HIGH", "gadgets": "LOW"}
+    assert len({e["timestamp"] for e in decisions}) == 2  # LinearB keeps one row per metric and time
 
 
 def test_an_event_that_could_not_be_sent_is_logged(tmp_path, monkeypatch):

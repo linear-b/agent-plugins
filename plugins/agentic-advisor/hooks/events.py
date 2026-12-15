@@ -39,6 +39,16 @@ def can_report(who=""):
     return True
 
 
+def spread(payloads):
+    """Give events of one metric distinct times: LinearB keeps one row per metric and time, whatever the repo."""
+    used = set()
+    for p in payloads:
+        while (p["metric_name"], p["timestamp"]) in used:
+            p["timestamp"] -= 1
+        used.add((p["metric_name"], p["timestamp"]))
+    return payloads
+
+
 def event(metric, value, ms, url, who, branch, tags):
     """The payload every event shares. A tag without a value is left out."""
     email, id_src = who

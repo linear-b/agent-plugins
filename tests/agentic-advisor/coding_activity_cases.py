@@ -398,7 +398,8 @@ def test_lines_written_by_a_script_in_another_worktree_are_reported_from_its_com
 def test_events_of_one_metric_never_share_a_time():
     events = [{"metric_name": m, "timestamp": t} for m, t in (("a", 5), ("a", 5), ("a", 4), ("b", 5))]
 
-    assert [(p["metric_name"], p["timestamp"]) for p in ca._spread(events)] == [("a", 5), ("a", 4), ("a", 3), ("b", 5)]
+    spread = ca.events.spread(events)
+    assert [(p["metric_name"], p["timestamp"]) for p in spread] == [("a", 5), ("a", 4), ("a", 3), ("b", 5)]
 
 
 def test_a_pr_goes_to_the_folder_it_was_opened_from():

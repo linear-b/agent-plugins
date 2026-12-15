@@ -170,16 +170,6 @@ def build_turn_payloads(turns, folder, session_repo="", branch="", session_id=""
     return payloads
 
 
-def _spread(payloads):
-    """Give events of one metric distinct times: LinearB keeps one row per metric and time, whatever the repo."""
-    used = set()
-    for p in payloads:
-        while (p["metric_name"], p["timestamp"]) in used:
-            p["timestamp"] -= 1
-        used.add((p["metric_name"], p["timestamp"]))
-    return payloads
-
-
 def _label(payload):
     """What the debug log calls this event."""
     tags, value = payload["tags"], payload["value"]
@@ -278,7 +268,7 @@ def report(transcript, state_file, effort):
     when = min(context["last_ms"] or now, now)  # when the work happened, not when it's sent
     payloads = build_payloads(*collected, effort, now_ms=when, turn=context["turn"])
     payloads += build_turn_payloads(turns, context["cwd"], *collected[3:], effort, now_ms=now)
-    return [(_label(p), p) for p in _spread(payloads)]
+    return [(_label(p), p) for p in events.spread(payloads)]
 
 
 def main():

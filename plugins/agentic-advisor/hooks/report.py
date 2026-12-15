@@ -246,6 +246,7 @@ def main():
         if not at_stop:
             report.tokens(facts.last_verdict)
     finally:
+        events.spread([payload for _, payload in report.events])
         events.send(report.events, hook.event)  # what is claimed must go out, whatever failed after it
 
 
