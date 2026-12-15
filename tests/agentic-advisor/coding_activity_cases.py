@@ -185,6 +185,9 @@ def test_the_folder_a_command_commits_in():
         ('cd "$(git rev-parse --show-toplevel)" && gh pr create --fill', A),
         ('R=$(git rev-parse --show-toplevel); cd /w/repo-b && git push; cd "$R" && gh pr create --fill', A),
         ("cd /w/repo-a && GH_TOKEN=x gh pr create --fill && cd /w/repo-b", A),
+        ("printf 'example; cd /w/repo-b;'; gh pr create --fill", A),
+        ('git commit -m "say \\"hi\\"; cd /w/repo-b" && gh pr create --fill', A),
+        ("pushd /w/repo-b; popd; gh pr create --fill", ""),
         ('for r in a b; do git -C "/w/$r" commit -m x; done', ""),
         ("cd /w/repo-b\ngh pr create --fill", B),
         ('R=/w; W="$R/repo-b"\ncd "$W" && git commit -m x', B),
@@ -304,6 +307,7 @@ def test_git_decides_which_repo_got_the_commit():
         ("cd {b} && git commit -qm x && cd ../a && git commit -qm x", {"a": (1, 1), "b": (1, 2)}),
         ("cd {b} && git commit -qm x", {"b": (1, 2)}),
         ("cd {b}/.. && git -C b commit -qm x && cd /", {"b": (1, 2)}),
+        ("cd {b}/..; (cd a && git commit -qm x); (cd b && git commit -qm x)", {"a": (1, 1), "b": (1, 2)}),
     ):
         with tempfile.TemporaryDirectory() as tmp:
             assert _commit_calls(pathlib.Path(tmp), [command], expected) == expected, command

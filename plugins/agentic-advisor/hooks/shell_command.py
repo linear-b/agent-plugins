@@ -25,7 +25,8 @@ class ShellCommand:
     # Claude Code tags a commit from git's output, so a quiet `git commit -q` needs this fallback.
     COMMIT = re.compile(GIT + r"commit\b(?![^;&|\n]*--dry-run)")
     PR_CREATE = re.compile(START + ENV + r"gh\s+pr\s+create\b")
-    CD = re.compile(START + rf"(?:cd|pushd)[ \t]+({WORD})")
+    CD = re.compile(START + rf"(?:(?:cd|pushd)[ \t]+({WORD})|popd\b)")
+    QUOTED = re.compile(r"""\\.|"(?:[^"\\]|\\.)*"|'[^']*'""", re.S)
     GIT_C = re.compile(rf"\s-C\s+({WORD})")
     OTHER_REPO = re.compile(r"\s(?:-R|--repo)\b")
     SUBSHELL = re.compile(r"\([^()]*\)")
@@ -50,7 +51,7 @@ class ShellCommand:
     def commit_dir(self):
         """The folder it commits in, "" when unknown. Without a commit: where it ends up."""
         before = self._before(self.commit)
-        steps = self.CD.findall(before)
+        steps = self._cds(before)
         if self.commit:
             steps += self.GIT_C.findall(self.commit.group())
         return self._resolve(steps, before)
@@ -59,7 +60,7 @@ class ShellCommand:
     def pr_dir(self):
         """The folder it opens a PR from, "" when unknown."""
         before = self._before(self.PR_CREATE.search(self.code))
-        steps = self.CD.findall(before)
+        steps = self._cds(before)
         if not steps and self.OTHER_REPO.search(self.code):
             steps = self.GIT_C.findall(self.code)[:1]  # `gh pr create -R` works from any folder
         return self._resolve(steps, before)
@@ -67,11 +68,16 @@ class ShellCommand:
     @property
     def possible_commit_dirs(self):
         """Every folder it may have committed in. Git then tells which of them got a commit."""
-        steps, own = (found.findall(self.code)[: self.MAX_DIRS] for found in (self.CD, self.GIT_C))
+        steps, own = (found[: self.MAX_DIRS] for found in (self._cds(self.code), self.GIT_C.findall(self.code)))
         dirs = [self.cwd, self.commit_dir] + [self._resolve(steps[: i + 1], self.code) for i in range(len(steps))]
-        ends = [d for d in dirs[:1] + dirs[-1:] if d]
-        dirs += [self._resolve([step], self.code, d) for step in steps + own for d in ends]
+        starts = [d for d in dict.fromkeys(dirs) if d]  # `(cd b && …); (cd c && …)`: c is next to b, not in it
+        dirs += [self._resolve([step], self.code, d) for step in steps + own for d in starts]
         return list(dict.fromkeys(d for d in dirs if os.path.isdir(d)))[: self.MAX_DIRS]
+
+    def _cds(self, code):
+        """Where each `cd` goes, without those in quoted text. A `popd` goes back, like `cd -`."""
+        quoted = {i for q in self.QUOTED.finditer(code) for i in range(*q.span())}
+        return [m[1] or "-" for m in self.CD.finditer(code) if m.start() not in quoted]
 
     def _before(self, match):
         """The code before this match, without closed subshells: their `cd` is over."""
