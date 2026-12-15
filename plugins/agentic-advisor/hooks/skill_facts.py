@@ -44,6 +44,13 @@ def _answers(text):
     return found
 
 
+def _grade_ids(text):
+    """(decision id, repo) of each grade in a command's output. The pattern covers output that isn't whole JSON."""
+    if '"decision_id"' not in text:
+        return []
+    return [(str(a["decision_id"]), str(a.get("repo") or "")) for a in _answers(text)] or GRADE.findall(text)
+
+
 def _contexts(text, failed):
     """What LinearB told the agent in one command: an entry per answer and per failed call (one command can hold two)."""
     if never_ran(text):
@@ -123,7 +130,7 @@ class SkillFacts:
             self._start(r.get("uuid") or f"typed-{len(self.runs)}", "user", ts)
         for x in results:
             text = text_of(x.get("content"))
-            self._grades += GRADE.findall(text)
+            self._grades += _grade_ids(text)
             if x.get("tool_use_id") in self._asked:
                 turn = self._asked.pop(x["tool_use_id"])
                 for i, found in enumerate(_contexts(text, bool(x.get("is_error")))):

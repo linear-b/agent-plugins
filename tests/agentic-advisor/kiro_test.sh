@@ -689,8 +689,7 @@ check "report: signed out of Kiro, git's email is used and Kiro is asked only on
 teardown
 
 # The events beyond the grade: what the hook's own grade call got, and each turn's work.
-setup
-git -C "$REPO" -c user.name=dev commit -q --allow-empty -m init
+grading_curl() {
 cat > "$T/bin/curl" <<STUB
 #!/usr/bin/env bash
 cat >/dev/null
@@ -700,6 +699,9 @@ for a in "\$@"; do case "\$a" in
   @*) tmp="\$(mktemp "$T/payload.XXXXXX")"; cat "\${a#@}" > "\$tmp"; mv "\$tmp" "$T/curl/call.\${tmp##*.}" ;;
 esac; done
 STUB
+}
+setup; grading_curl
+git -C "$REPO" -c user.name=dev commit -q --allow-empty -m init
 export LINEARB_AGENTIC_ADVISOR_MODES=observability
 jq -n --arg r "$REPO" '{workspacePaths: [$r]}' > "$(dirname "$SESSION")/session.json"
 run trigger UserPromptSubmit ',"prompt":"fix ABC-123 in the parser"'
@@ -722,6 +724,19 @@ turns_reported() {
     && events_of tool_usage | jq -e 'map(.tags.tool_name) | index("Read") != null and index("other") != null' >/dev/null
 }
 check "activity: each turn and its tools are sent, without the counts Kiro doesn't log" turns_reported
+teardown
+
+setup; grading_curl
+git -C "$REPO" -c user.name=dev commit -q --allow-empty -m init
+run trigger UserPromptSubmit ',"prompt":"fix ABC-123 in the parser"'
+add '{"type":"user","content":"fix ABC-123 in the parser"}'
+add_say "$LOW"
+run report Stop; run report Stop; run report SessionEnd
+figures_without_a_run() {
+  events_of advisor_context | jq -e 'length == 1 and .[0].tags.decision_id == "d_7"' >/dev/null \
+    && [ "$(events_of effort_decision)" = "[]" ] && [ "$(events_of skill_usage)" = "[]" ]
+}
+check "report: LinearB's figures are reported once when the skill never runs, without a decision" figures_without_a_run
 teardown
 
 setup

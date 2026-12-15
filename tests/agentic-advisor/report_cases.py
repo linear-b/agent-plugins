@@ -350,6 +350,15 @@ def test_only_the_plugins_own_skill_file_counts_as_a_run(box):
     assert usage["tags"]["outcome"] == "skipped" and usage["tags"]["started_by"] == "model"
 
 
+def test_each_verdict_finds_its_grade_whatever_the_field_order(box):
+    answers = [{"repo": "widgets", "decision_id": "d_w"}, {"decision_id": "d_g", "grade": "LOW", "repo": "gadgets"}]
+    said = [{"type": "tool_result", "tool_use_id": f"g{i}", "content": json.dumps(a)} for i, a in enumerate(answers)]
+    write(box, user("fix", 0), assistant(1, use("k1", "Skill", skill=SKILL)), user(said, 2), say(HIGH, 3), say(LOW.replace("widgets", "gadgets"), 4))
+    run(box)
+    sent = {e["tags"]["repo"]: e["tags"].get("decision_id") for e in events(box, 3, "effort_decision")}
+    assert sent == {"widgets": "d_w", "gadgets": "d_g"}
+
+
 def test_a_typed_run_does_not_inherit_the_previous_decision_id(box):
     write(
         box,

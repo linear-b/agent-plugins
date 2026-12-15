@@ -229,7 +229,7 @@ def main():
     news += len(grades)
     seen = hook.state_file(".vseen")
     if not holdout:
-        if not ran:
+        if not ran and not grades:
             return None if at_stop else log("SessionEnd: skip: skill never ran in this session")
         if at_stop and _read(seen) == str(news):
             return log("Stop: skip: no new verdict since last report")
@@ -248,6 +248,8 @@ def main():
         if at_stop and not waiting:  # a waiting run is looked at again at the next Stop
             with open(seen, "w") as f:
                 f.write(str(news))
+        if not ran:  # the adapter asked LinearB, but a verdict counts only after a run
+            return report.skip("skill never ran in this session")
         if not facts.verdicts:
             return report.skip("skill ran but no verdict line yet")
         report.decisions(facts.verdicts)

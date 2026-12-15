@@ -12,7 +12,7 @@
 
 - Decision events carry `session_id`, `turn`, `decision_id` (the grade call behind the verdict) and `event_uuid`, so they can be joined with the other events.
 - `agentic_advisor.skill_usage`: one event per run of the skill, also when it ends without a grade. An ungraded run is sent after the next prompt or at the session's end, as it may still be graded. A slash command ends the previous run.
-- `agentic_advisor.advisor_context`: what LinearB answered to each grade call, or why there was no answer. An answer that arrives after a report goes out with the next one.
+- `agentic_advisor.advisor_context`: what LinearB answered to each grade call, or why there was no answer. An answer that arrives after a report goes out with the next one. On Kiro it's sent even when the skill never runs.
 - Observability mode only: `agentic_advisor.turn`, one event per prompt with its active time, tokens and tool outcomes, and `agentic_advisor.tool_usage`, one per tool per turn. A turn's time doesn't depend on when the report runs.
 - `report.log` says when an event couldn't be sent.
 
