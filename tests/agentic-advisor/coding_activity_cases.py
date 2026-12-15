@@ -784,6 +784,19 @@ def test_each_turn_gets_its_own_time_tokens_and_tools():
     ].items()
 
 
+def test_a_compaction_summary_does_not_turn_the_clock_back():
+    summary = {**prompt("This session is being continued"), "isCompactSummary": True}
+    records = [at(0, prompt("one")), at(600, prompt("two")), at(660, reply()), at(30, summary), at(670, reply("m2"))]
+    turn = ca.collect_turns(records)[2]
+    assert (turn.last_ms - turn.first_ms, turn.counts["active_ms"]) == (70_000, 70_000)
+    assert ca.collect(records, lambda path, cwd: A).session["active_time_s"] == 70  # the long pause is left out
+
+
+def test_older_records_after_a_manual_compaction_do_not_count_time_twice():
+    records = [at(0, prompt("one")), at(60, reply()), at(3, {**prompt("caveat"), "isMeta": True}), at(90, reply("m2"))]
+    assert ca.collect(records, lambda path, cwd: A).session["active_time_s"] == 90
+
+
 def test_tool_outcomes_are_told_apart():
     errors = {
         "f": "Exit code 2",

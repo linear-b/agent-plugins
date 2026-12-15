@@ -103,7 +103,7 @@ def collect(records, repo_root, calls=None, context=None, find_commits=lambda re
     """Parsed transcript records -> Collected. `calls` and `context` are kept between reports, see _Collector."""
     collector = _Collector(repo_root, {} if calls is None else calls, {} if context is None else context, find_commits)
     for r in records:
-        if isinstance(r, dict):
+        if isinstance(r, dict) and not r.get("isCompactSummary"):  # its timestamp would turn the clock back
             collector.add(r)
     return collector.collected()
 
@@ -146,7 +146,7 @@ class _Collector:
         if seconds:
             if self.last_main_s and 0 < seconds - self.last_main_s <= MAX_GAP_S:
                 self.session["active_time_s"] += seconds - self.last_main_s
-            self.last_main_s = seconds
+            self.last_main_s = max(self.last_main_s, seconds)  # a manual /compact adds older records
 
     def _on_reply(self, msg):
         if msg.get("id") and isinstance(msg.get("usage"), dict):

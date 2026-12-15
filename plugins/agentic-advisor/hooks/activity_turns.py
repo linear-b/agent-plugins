@@ -86,7 +86,7 @@ def collect_turns(records, turn=0, carried=None):
     starts, clocks = carried.setdefault("starts", [[0, turn]]), carried.setdefault("clocks", {})
     reported = {id_: usage for id_, (_, usage) in replies.items()}
     for r in records:
-        if not isinstance(r, dict):
+        if not isinstance(r, dict) or r.get("isCompactSummary"):  # its timestamp is older than the turn it lands in
             continue
         ms, side, kind = epoch_ms(r.get("timestamp")), bool(r.get("isSidechain")), r.get("type")
         msg = message(r)
