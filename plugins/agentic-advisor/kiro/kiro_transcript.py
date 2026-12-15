@@ -51,7 +51,7 @@ def _input(name, args):
         rid = str(args.get("id") or "")
         return {"skill": args.get("name") or (rid[len("skill::") :] if rid.startswith("skill::") else rid)}
     if name == "Bash":
-        return {"command": args.get("command") or ""}
+        return {"command": args.get("command") or "", "cwd": args.get("cwd") or ""}
     if name == "Agent" or name not in TOOLS.values():
         return {}
     return {"file_path": args.get("path") or args.get("file_path") or ""}

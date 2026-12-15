@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.10.0] - 2026-12-15
+
+### Added
+
+- Coding activity: `committed_lines_added` and `committed_lines_deleted`, the lines in the commits the agent made, read from local `git`. They cover files a script wrote outside the session's repo, such as another worktree, which were reported as 0 lines. Each commit counts once, an amend only for what it changed, and a merge as 0. `value` and the other line counts are unchanged.
+
+### Fixed
+
+- Coding activity: a commit is credited to the repo that got it. Git's own log decides among the folders the command names with `cd`, `pushd` or `git -C`, so commits after `set -e`, in two repos in one command, or after a `cd` in a subshell go to the right repo. A commit also counts when a later step of its command fails. When git shows no commit, the command's text decides, and a folder that depends on an unknown variable credits no repo instead of the session's. Pull requests follow the command's text.
+- Coding activity: a report that covers several repos keeps all of them. Their events had the same time, so only one was kept.
+- Kiro: a commit made with the shell tool's own folder argument is credited to that folder's repo.
+
 ## [1.9.1] - 2026-12-14
 
 ### Fixed

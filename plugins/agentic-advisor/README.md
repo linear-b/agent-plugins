@@ -94,7 +94,7 @@ On-prem or regional LinearB? Also add `"LINEARB_API_URL": "https://<your-linearb
 
 ## Coding observability (opt-in, off by default)
 
-Add `"LINEARB_AGENTIC_ADVISOR_MODES": "observability"` (or `"all"`) to the same `env` block, usually through managed settings, and at every `Stop` and at `SessionEnd` the plugin reports what the agent did since the last report as the custom metric **`agentic_advisor.coding_activity`**: one event per repo touched, with `value` = lines the agent added. It reads only Claude Code's own session transcript (including subagents) and prints nothing into the session.
+Add `"LINEARB_AGENTIC_ADVISOR_MODES": "observability"` (or `"all"`) to the same `env` block, usually through managed settings, and at every `Stop` and at `SessionEnd` the plugin reports what the agent did since the last report as the custom metric **`agentic_advisor.coding_activity`**: one event per repo touched, with `value` = lines the agent added. It reads Claude Code's own session transcript (including subagents) and, for commits the agent made, their line counts from local `git`; it prints nothing into the session.
 
 | tag | meaning |
 | --- | --- |
@@ -104,6 +104,7 @@ Add `"LINEARB_AGENTIC_ADVISOR_MODES": "observability"` (or `"all"`) to the same 
 | `edits_proposed`, `edits_applied`, `edits_rejected`, `edits_user_modified` | edit calls, and how many were applied, rejected by you, or changed by you before applying |
 | `files_touched`, `file_types` | number of files, and a count of files per extension such as `py:3,ts:1` |
 | `commits`, `prs` | commits and pull requests the agent created |
+| `committed_lines_added`, `committed_lines_deleted` | lines in those commits, from `git`. They cover what the rows above can't see, such as files a script wrote in another worktree. They overlap with the rows above and include anything else in the commit, such as lockfiles or your own edits, so don't add them up. A commit run in the background counts without its lines |
 | `turns`, `tool_calls`, `subagents`, `active_time_s` | session activity (idle gaps over 5 minutes don't count) |
 | `turns_steered`, `interrupts`, `tool_rejections`, `session_id` | steering: prompts you stopped (Esc) or tool calls you turned down; `turns_steered` counts each task once |
 | `tokens_input`, `tokens_output`, `tokens_cache_read`, `tokens_cache_creation`, `model`, `model_breakdown` | token use per model |
