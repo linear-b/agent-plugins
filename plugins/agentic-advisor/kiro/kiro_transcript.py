@@ -206,7 +206,8 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
             path = p.get("filePath") or args.get("path") or args.get("file_path")  # the IDE's result has no filePath
             if ok and patches and name in ("Edit", "Write") and path:
                 cp = _checkpoint(p)
-                cp = {**cp, "modified": following.get(tid) or cp.get("modified")}
+                if cp.get("original") != cp.get("modified"):  # not a whole-file write with one copy for both
+                    cp = {**cp, "modified": following.get(tid) or cp.get("modified")}
                 out["toolUseResult"] = {
                     "filePath": path,
                     "structuredPatch": [{"lines": _patch(session_dir, cp, args, roots)}],
@@ -232,8 +233,8 @@ def _sources(session_dir):
 
 
 def edit_ends(source):
-    """[(path, time)] of each edit that ended, well or not, in the main session and its subagents."""
-    paths, ends, folder = {}, {}, os.path.dirname(source)
+    """([(path, time)] of each edit that ended, well or not, in the main session and its subagents; the last turn's end)."""
+    paths, ends, turn_end, folder = {}, {}, "", os.path.dirname(source)
     for name in _sources(folder):
         for raw in _new_lines(os.path.join(folder, name), 0)[0]:
             try:
@@ -246,7 +247,9 @@ def edit_ends(source):
                 paths[tid] = str(args.get("path") or args.get("file_path") or "")
             elif kind == "tool_result" or (kind == "interaction_resolved" and p.get("selectedOption") in REJECT):
                 ends[tid] = rec.get("timestamp")
-    return [(paths[tid], at) for tid, at in ends.items() if paths.get(tid)]
+            elif kind == "turn_end" and name == "messages.jsonl":
+                turn_end = rec.get("timestamp") or turn_end
+    return [(paths[tid], at) for tid, at in ends.items() if paths.get(tid)], turn_end
 
 
 def _load_state(path, out, session_dir):

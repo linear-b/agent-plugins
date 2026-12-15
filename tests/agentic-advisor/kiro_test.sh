@@ -279,6 +279,42 @@ sh_run "printf 'a\nB\nc\n' > src/app.py; echo x > src/n.py"
 check "shell edits: an edit that outlasts one command isn't counted in the next" shell_total 1 0
 teardown
 
+shell_setup
+run trigger PreToolUse "$(edit src/app.py)"; run trigger PreToolUse "$(edit src/app.py)"   # two on one file
+printf 'a\nB\nc\n' > "$REPO/src/app.py"; add_call d1 str_replace "$REPO/src/app.py"   # only the first has landed
+AT="$(date -u +%Y-%m-%dT%H:%M:%S.999Z)"; add '{"type":"tool_result","toolCallId":"d1","success":true}'; unset AT
+sh_run "printf 'a\nB\nC\n' > src/app.py; echo x > src/n.py"
+check "shell edits: one edit landing doesn't end another still running on the same file" shell_total 1 0
+teardown
+
+shell_setup
+run trigger PreToolUse "$(edit src/app.py)"; sleep 1   # cancelled with its turn: Kiro logs no end for it
+AT="$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"; add '{"type":"turn_end","stopReason":"cancelled"}'; unset AT; sleep 1
+run trigger PreToolUse "$(edit src/app.py)"; printf 'a\nB\nc\n' > "$REPO/src/app.py"
+sh_run "echo d >> src/app.py"
+check "shell edits: an edit cancelled with its turn doesn't hide later commands' lines" shell_total 1 0
+teardown
+
+setup
+edit_noted_meanwhile() { PYTHONPATH="$PLUGIN/kiro:$PLUGIN/hooks" python3 - "$T/race" <<'PY'
+import sys, threading, time
+import shell_edits
+state, late = sys.argv[1], []
+def slow_ends(_):  # another edit's hook starts while this one reads Kiro's log
+    late.append(threading.Thread(target=shell_edits.note_edit, args=(state, "/late.py")))
+    late[0].start()
+    time.sleep(0.3)
+    return [], ""
+shell_edits.edit_ends = slow_ends
+shell_edits.note_edit(state, "/early.py")
+shell_edits.forget_landed(state, "", "/")
+late[0].join()
+sys.exit(not all(name in open(state + ".edited").read() for name in ("/early.py", "/late.py")))
+PY
+}
+check "shell edits: an edit noted during the cleanup isn't lost" edit_noted_meanwhile
+teardown
+
 # The IDE: no filePath on the result, a full path in the snapshot link, and one final copy for edits run together.
 setup
 add_skill; add_say "$LOW"
@@ -288,13 +324,27 @@ printf 'a\nb\n' > "$snaps/s1/src/app.py"; printf 'a\nB\n' > "$snaps/s2/src/app.p
 ide_edit() { # $1 call id, $2 tool, $3 before
   add_call "$1" "$2" "$REPO/src/app.py"
   add "$(jq -cn --arg id "$1" --arg b "$3" --arg sid "$SID" --arg p "$REPO/src/app.py" '{type:"tool_result",toolCallId:$id,success:true,
-    _meta:{kiro:{checkpoint:{original:"kiro-snapshot-v2://\($sid):\($b)/?originalPath%3Dsrc%2Fapp.py",modified:"kiro-snapshot-v2://\($sid):s3/?originalPath%3D\($p|@uri)"}}}}')"
+    _meta:{kiro:{checkpoint:({modified:"kiro-snapshot-v2://\($sid):s3/?originalPath%3D\($p|@uri)"}
+      | .original = if $b == "s3" then .modified else "kiro-snapshot-v2://\($sid):\($b)/?originalPath%3Dsrc%2Fapp.py" end)}}}')"
 }
 ide_edit i1 str_replace s1; ide_edit i2 fs_append s2
 LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
 await_calls 2
 ide_lines() { activity_events | jq -e '.[0].tags | .ai_lines_added == "3" and .ai_lines_deleted == "1" and .edits_applied == "2"' >/dev/null; }
 check "activity: the IDE's edits count, and ones run together count once" ide_lines
+teardown
+
+setup   # a whole-file write has one copy for before and after; the append run with it ends on the same copy
+add_skill; add_say "$LOW"
+snaps="$(dirname "$SESSION")/snapshots"; mkdir -p "$snaps"/{s2,s3}/src
+jq -n --arg r "$REPO" '{workspacePaths: [$r]}' > "$(dirname "$SESSION")/session.json"
+printf '1\n2\n' > "$snaps/s2/src/app.py"; printf '1\n2\n3\n4\n' > "$snaps/s3/src/app.py"
+add "$(jq -cn --arg p "$REPO/src/app.py" '{type:"tool_call",toolCallId:"i1",toolName:"fs_write",args:{path:$p,text:"1\n2\n"}}')"
+ide_edit i1 fs_write s3; ide_edit i2 fs_append s2
+LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
+await_calls 2
+write_then_append() { activity_events | jq -e '.[0].tags | .ai_lines_added == "4" and .ai_lines_deleted == "0"' >/dev/null; }
+check "activity: a whole-file write and an append run together count both" write_then_append
 teardown
 
 # Lines of a commit come from git, for the time between Kiro's records of the command's start and end.
