@@ -102,6 +102,10 @@ class SkillFacts:
         if grade["decision_id"]:
             self._hook_grades.append((grade["decision_id"], grade["repo"]))
 
+    def open_run(self):
+        """The current run, when it may still be graded: a skipped one can be too."""
+        return self._run if self._run and self._run["outcome"] != "graded" else None
+
     def _start(self, id_, started_by, ts):
         self._grades.clear()  # each run grades afresh
         self._run = {"id": id_, "turn": self._turn, "ts": ts, "started_by": started_by}

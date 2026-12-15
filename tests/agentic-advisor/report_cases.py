@@ -158,6 +158,34 @@ def test_a_run_without_a_grade_is_still_reported_once(box, after, outcome):
     assert usage["metric_name"] == "agentic_advisor.skill_usage" and usage["tags"]["outcome"] == outcome
 
 
+@pytest.mark.parametrize("before", [[], [say(SKIPPED, 1)]])
+def test_a_run_graded_after_a_stop_is_reported_once_as_graded(box, before):
+    start = [user("fix", 0), assistant(1, use("k1", "Skill", skill=SKILL)), *before]
+    write(box, *start)
+    run(box)
+    assert calls(box, 0) == []  # it may still get a verdict
+    write(box, *start, user("<task-notification>done</task-notification>", 2), say(HIGH, 3))
+    run(box)
+    run(box, "SessionEnd")
+    assert [u["tags"]["outcome"] for u in events(box, 2, "skill_usage")] == ["graded"]
+
+
+def test_kiro_reports_an_ungraded_run_at_its_stop(box):
+    box["env"]["AGENTIC_ADVISOR_SOURCE"] = "kiro"
+    write(box, user("explain", 0), assistant(1, use("k1", "Skill", skill=SKILL)))
+    run(box)
+    assert [u["tags"]["outcome"] for u in events(box, 1, "skill_usage")] == ["no_verdict"]
+
+
+def test_a_run_without_a_grade_is_reported_after_the_next_prompt(box):
+    start = [user("explain", 0), assistant(1, use("k1", "Skill", skill=SKILL))]
+    write(box, *start)
+    run(box)
+    write(box, *start, user("thanks", 5))
+    run(box)
+    assert [u["tags"]["outcome"] for u in events(box, 1, "skill_usage")] == ["no_verdict"]
+
+
 def test_each_run_counts_and_a_typed_command_is_the_users(box):
     typed = f"<command-message>x</command-message>\n<command-name>/{SKILL}</command-name>"
     first = [user(typed, 0, uuid="u1"), user("SKILL.md text", 0, isMeta=True), say(HIGH, 2)]
@@ -165,7 +193,7 @@ def test_each_run_counts_and_a_typed_command_is_the_users(box):
     run(box)
     assert len(events(box, 2, "skill_usage")) == 1
     write(box, *first, user("again", 5), assistant(6, use("k2", "Skill", skill=SKILL)), say(SKIPPED, 7))
-    run(box)
+    run(box, "SessionEnd")
     usages = events(box, 3, "skill_usage")
     assert [u["tags"]["started_by"] for u in usages] == ["user", "model"]
     assert [u["tags"]["outcome"] for u in usages] == ["graded", "skipped"]
@@ -183,7 +211,7 @@ def test_nothing_is_sent_without_a_skill_run_or_with_telemetry_off(box):
 def test_usage_is_reported_outside_a_repo(box):
     write(box, user("explain", 0), assistant(1, use("k1", "Skill", skill=SKILL)))
     subprocess.run(["git", "-C", str(box["repo"]), "remote", "remove", "origin"], check=True)
-    run(box)
+    run(box, "SessionEnd")
     [usage] = calls(box, 1)
     assert usage["entity"] == {"contributor_email": "dev@example.com"}
 
@@ -265,7 +293,7 @@ def test_a_refused_event_is_logged_without_the_token_or_emails(box):
     curl = box["tmp"] / "bin" / "curl"
     curl.write_text("#!/bin/sh\ncat\nprintf ' for dev@example.com\\n401'\n")  # echoes the key it got on stdin
     write(box, user("explain", 0), assistant(1, use("k1", "Skill", skill=SKILL)))
-    run(box)
+    run(box, "SessionEnd")
     log = box["tmp"] / "cache/agentic-advisor/report.log"
     for _ in range(25):
         if "HTTP 401" in log.read_text() if log.exists() else False:
@@ -317,7 +345,7 @@ def test_only_the_plugins_own_skill_file_counts_as_a_run(box):
     own = HOOKS.parent / "skills" / "agentic-advisor" / "SKILL.md"
     assert own.is_file()
     write(box, *first, user("fix it", 5), assistant(6, use("r2", "Read", file_path=str(own))), say(SKIPPED, 7))
-    run(box)
+    run(box, "SessionEnd")
     [usage] = calls(box, 1)
     assert usage["tags"]["outcome"] == "skipped" and usage["tags"]["started_by"] == "model"
 
@@ -397,7 +425,7 @@ def test_a_holdout_session_reports_a_typed_run_and_is_marked_contaminated(box):
 def test_a_malformed_verdict_is_not_a_graded_run(box):
     bad = HIGH.replace("medium → high", "Medium → High")
     write(box, user("fix it", 0), assistant(1, use("k1", "Skill", skill=SKILL)), say(bad, 2))
-    run(box)
+    run(box, "SessionEnd")
     [usage] = calls(box, 1)
     assert usage["tags"]["outcome"] == "no_verdict"
 
@@ -512,10 +540,10 @@ def test_an_answer_that_lands_after_a_stop_is_reported_at_the_next_one(box, text
     start.append(assistant(2, use("g1", "Bash", command=CALL)))
     write(box, *start)
     run(box)
-    assert len(calls(box, 1)) == 1
+    assert calls(box, 0) == []
     write(box, *start, answer(9, "g1", text))
     run(box)
-    assert len(events(box, 2, "advisor_context")) == 1
+    assert len(events(box, 1, "advisor_context")) == 1
 
 
 def test_a_second_grade_call_is_reported_at_the_next_stop(box):

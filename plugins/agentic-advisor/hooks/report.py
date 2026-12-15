@@ -6,7 +6,8 @@ decision (agentic_advisor.effort_decision, value 1/2/3, phase=decision): one per
 tokens (same metric, value 0, phase=tokens): the session's coding_tokens, known only at SessionEnd. Value 0 keeps
   it out of the grade counts.
 baseline (same metric, value 0, label=baseline): a holdout session, where the skill was withheld. SessionEnd only.
-usage (agentic_advisor.skill_usage, value 1): each run of the skill, whatever came of it.
+usage (agentic_advisor.skill_usage, value 1): each run of the skill, whatever came of it. An ungraded one is
+  sent after the next prompt or at SessionEnd, as it may still be graded.
 context (agentic_advisor.advisor_context, value 1): each grade call, with what LinearB told the agent.
 """
 
@@ -143,11 +144,15 @@ class Report:
         payload = events.event(metric, value, ms or self.now, self.url, self.who, self.branch, tags)
         self.events.append((label, payload))
 
-    def usage(self, facts):
-        """Each run of the skill and each grade call. Needs no repo and no verdict."""
+    def usage(self, facts, waiting=None):
+        """Each run of the skill, except the one `waiting` for its verdict, and each grade call. Needs no repo."""
         if not self.url and not self.who[0]:
             return self.skip("skill usage, no contributor or repo")
-        found = {f"usage|{r['id']}": (Metric.SKILL_USAGE, {"skill": "agentic-advisor", **r}) for r in facts.runs}
+        found = {
+            f"usage|{r['id']}": (Metric.SKILL_USAGE, {"skill": "agentic-advisor", **r})
+            for r in facts.runs
+            if r is not waiting
+        }
         found.update({f"context|{c['id']}": (Metric.ADVISOR_CONTEXT, c) for c in facts.contexts})
         for key in hooklib.claim(self.state, found):
             metric, item = found[key]
@@ -232,12 +237,15 @@ def main():
     report = Report(hook)
     try:
         facts = SkillFacts(records(hook.transcript), grades)
-        report.usage(facts)
+        # The agent can go on after a Stop without a prompt, so wait; a session killed before SessionEnd loses the run.
+        # Kiro can't go on, and its last Stop may be the last report.
+        waiting = facts.open_run() if at_stop and events.SOURCE != "kiro" else None
+        report.usage(facts, waiting)
         if holdout:
             return report.baseline(ran)
         if not report.url:  # an event without a repo can't be joined to its PR: try again at the next Stop
             return report.skip("no git remote resolved from the session folder")
-        if at_stop:
+        if at_stop and not waiting:  # a waiting run is looked at again at the next Stop
             with open(seen, "w") as f:
                 f.write(str(news))
         if not facts.verdicts:
