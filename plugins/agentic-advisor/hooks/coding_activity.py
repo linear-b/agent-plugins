@@ -25,7 +25,8 @@ HOOK_BLOCKED = "hook error"  # a hook denied the call before anyone saw it: not 
 INTERRUPTED = "[Request interrupted by user"  # Esc mid-turn; Claude Code records it as a user message
 # Files a checkout, stash or merge rewrites are not the agent's writing.
 # `git` only where a command starts, so the word inside a quoted script or string doesn't match.
-_GIT = r"(?:^|[;&|(\n])\s*git\s+(?:-C\s+\S+\s+)?"
+# Env vars before it and options before the subcommand (`GIT_PAGER=cat git --no-pager -C x stash pop`) are skipped.
+_GIT = r"(?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*git\s+(?:(?:-[cC]\s+\S+|--?[\w-]+(?:=\S+)?)\s+)*"
 GIT_TREE_OP = re.compile(
     _GIT + r"(?:checkout|switch|stash|pull|merge|rebase|reset|restore|"
     r"cherry-pick|revert|am|apply|worktree)\b",

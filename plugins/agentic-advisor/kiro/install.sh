@@ -93,6 +93,7 @@ run="$(printf '%q' "$dest/kiro/kiro-hook.sh")"   # Kiro runs the command through
 jq -n --arg t "$run trigger" --arg r "$run report" '{version: "v1", hooks: [
   {name: "agentic-advisor-prompt", trigger: "UserPromptSubmit", action: {type: "command", command: $t}, timeout: 10},
   {name: "agentic-advisor-hold", trigger: "PreToolUse", matcher: "*", action: {type: "command", command: $t}, timeout: 10},
+  {name: "agentic-advisor-shell", trigger: "PostToolUse", matcher: "execute_bash", action: {type: "command", command: $t}, timeout: 10},
   {name: "agentic-advisor-report", trigger: "Stop", action: {type: "command", command: $r}, timeout: 30},
   {name: "agentic-advisor-report-end", trigger: "SessionEnd", action: {type: "command", command: $r}, timeout: 30}
 ]}' > "$hooks.new"

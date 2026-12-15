@@ -168,21 +168,84 @@ activity() {
 check "activity: an edit's lines come from Kiro's snapshots, tagged as Kiro" activity
 teardown
 
-# Kiro logs no diff for a shell command's edits: git counts them around the command.
-setup
-add_skill; add_say "$LOW"
-mkdir -p "$REPO/src"; printf 'a\nb\nc\n' > "$REPO/src/app.py"
-git -C "$REPO" add src/app.py; git -C "$REPO" -c user.name=dev -c user.email=d@x commit -q -m base
-SHCMD="perl -pi -e 's/b/B/' src/app.py; echo d >> src/app.py; printf 'x\ny\n' > src/new.py"
-run trigger PreToolUse "$(jq -cn --arg c "$SHCMD" '{tool_name: "execute_bash", tool_input: {command: $c}} | tojson | .[1:-1] | ",\(.)"' -r)"
-(cd "$REPO" && eval "$SHCMD")
-add "$(jq -cn --arg c "$SHCMD" '{type:"tool_call",toolCallId:"s1",toolName:"execute_bash",args:{command:$c}}')"
-add '{"type":"tool_result","toolCallId":"s1","success":true}'
-LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
-await_calls 2
-shell_lines() { activity_events | jq -e '.[0].tags | .shell_lines_added == "4" and .shell_lines_deleted == "1"
-  and .ai_lines_added == "0" and .lines_added_total == "4" and .files_touched == "2"' >/dev/null; }
-check "activity: lines a shell command changes are counted from git, new files included" shell_lines
+# Kiro logs no diff for a shell command's edits: the repo's files are compared before and after it.
+shell_payload() { jq -cn --arg c "$1" --arg t "${2:-execute_bash}" '{tool_name: $t, tool_input: {command: $c}} | tojson | .[1:-1] | ",\(.)"' -r; }
+sh_run() { # $1 command, $2 success (default true): the hooks around it and Kiro's records of it
+  N_SH=$((${N_SH:-0}+1))
+  run trigger PreToolUse "$(shell_payload "$1")"
+  (cd "$REPO" && eval "$1") >/dev/null 2>&1
+  run trigger PostToolUse "$(shell_payload "$1")"
+  add "$(jq -cn --arg c "$1" --arg i "s$N_SH" '{type:"tool_call",toolCallId:$i,toolName:"execute_bash",args:{command:$c}}')"
+  add "$(jq -cn --arg i "s$N_SH" --argjson ok "${2:-true}" '{type:"tool_result",toolCallId:$i,success:$ok}')"
+}
+shell_setup() {
+  setup
+  export LINEARB_AGENTIC_ADVISOR_MODES=observability
+  KD="$XDG_CACHE_HOME/agentic-advisor/kiro"
+  add_skill; add_say "$LOW"
+  mkdir -p "$REPO/src"; printf 'a\nb\nc\n' > "$REPO/src/app.py"
+  git -C "$REPO" config user.name dev; git -C "$REPO" add src/app.py; git -C "$REPO" commit -q -m base
+}
+shell_total() { # $1 added, $2 deleted
+  run report Stop; await_calls 2
+  activity_events | jq -e --arg a "$1" --arg d "$2" '.[0].tags | .shell_lines_added == $a and .shell_lines_deleted == $d' >/dev/null \
+    || { activity_events | jq -c 'map(.tags | {shell_lines_added, shell_lines_deleted, ai_lines_added})' >&2; return 1; }
+}
+left_clean() { ! compgen -G "$KD/$SID.shell*" >/dev/null && [ -z "$(git -C "$REPO" diff --cached --name-only)" ]; }
+
+shell_setup
+sh_run "perl -pi -e 's/b/B/' src/app.py; echo d >> src/app.py; printf 'x\ny\n' > 'src/né w.py'"
+check "shell edits: changed lines and a new file count" shell_total 4 1
+check "shell edits: nothing is left in the cache or staged in the repo" left_clean
+teardown
+
+shell_setup
+printf 'a\nB\nC\n' > "$REPO/src/app.py"; printf '1\n2\n3\n' > "$REPO/src/new.py"   # uncommitted before any command
+sh_run "perl -pi -e 's/\$/!/' src/app.py src/new.py"
+sh_run "ls"
+sh_run "rm src/new.py"
+check "shell edits: uncommitted lines edited again count, the ones already there don't" shell_total 6 9
+teardown
+
+shell_setup
+sh_run "echo d >> src/app.py"; sh_run "echo d >> src/app.py"
+sh_run "echo e >> src/app.py; false" false
+sh_run "echo f >> src/app.py; git commit -qam more"
+sh_run "$(printf 'cat > src/h.py <<E\n1\n2\nE\n\n')
+"
+check "shell edits: a repeated, a failed, a committing and a heredoc command all count" shell_total 6 0
+teardown
+
+shell_setup
+git -C "$REPO" checkout -q -b other; printf 'z\nz\nz\nz\n' > "$REPO/src/z.py"; git -C "$REPO" add .; git -C "$REPO" commit -q -m z; git -C "$REPO" checkout -q -
+sh_run "git checkout -q other"
+sh_run "python3 -c \"open('img.png','wb').write(b'\\0\\n' * 500)\""
+sh_run "echo d >> src/app.py"
+check "shell edits: a checkout and a binary file don't count" shell_total 1 0
+teardown
+
+shell_setup
+sh_run "echo d >> src/app.py"
+echo user >> "$REPO/src/app.py"   # typed by the user between commands
+run trigger PreToolUse "$(shell_payload 'echo never-ran')"; echo user2 >> "$REPO/src/app.py"
+run trigger PostToolUse "$(shell_payload 'echo another')"
+add_edit src/app.py $'a\n' $'b\n'
+sh_run "echo e >> src/app.py"
+mixed() { shell_total 2 0 && activity_events | jq -e '.[0].tags.ai_lines_added == "1"' >/dev/null; }
+check "shell edits: the user's and the edit tool's own lines aren't counted as shell lines" mixed
+teardown
+
+shell_setup
+unset LINEARB_AGENTIC_ADVISOR_MODES
+run trigger PreToolUse "$(shell_payload 'echo d >> src/app.py')"
+no_snapshot() { [ "$rc" -eq 0 ] && ! compgen -G "$KD/$SID.shell*" >/dev/null; }
+check "shell edits: no snapshot while observability is off" no_snapshot
+export LINEARB_AGENTIC_ADVISOR_MODES=observability
+REAL_GIT="$(command -v git)"
+printf '#!/usr/bin/env bash\ncase "$*" in *"add -A"*) exec sleep 8 ;; esac\nexec "%s" "$@"\n' "$REAL_GIT" > "$T/bin/git"; chmod +x "$T/bin/git"
+SECONDS=0; run trigger PreToolUse "$(shell_payload 'echo d >> src/app.py')"; run trigger PreToolUse "$(shell_payload 'echo e >> src/app.py')"
+slow_repo() { [ "$rc" -eq 0 ] && [ "$SECONDS" -lt 7 ] && [ -f "$KD/$SID.shell.off" ] && [ ! -e "$KD/$SID.shell.d" ]; }
+check "shell edits: a repo too slow to snapshot is skipped for the rest of the session" slow_repo
 teardown
 
 setup
@@ -326,10 +389,10 @@ hooks="$KIRO_HOME/hooks/agentic-advisor.json"
 installed() {
   [ -f "$KIRO_HOME/skills/agentic-advisor/SKILL.md" ] && [ -x "$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh" ] \
     && [ -f "$KIRO_HOME/agentic-advisor/.claude-plugin/plugin.json" ] \
-    && jq -e '[.hooks[].trigger] == ["UserPromptSubmit","PreToolUse","Stop","SessionEnd"]' "$hooks" >/dev/null \
+    && jq -e '[.hooks[].trigger] == ["UserPromptSubmit","PreToolUse","PostToolUse","Stop","SessionEnd"]' "$hooks" >/dev/null \
     && jq -e --arg run "$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh " 'all(.hooks[]; .action.command | startswith($run))' "$hooks" >/dev/null
 }
-check "install: the skill, the scripts and four hooks land in ~/.kiro" installed
+check "install: the skill, the scripts and five hooks land in ~/.kiro" installed
 mkdir -p "$XDG_CACHE_HOME/agentic-advisor/kiro"
 "$PLUGIN/kiro/install.sh" --uninstall >/dev/null
 removed() {
@@ -461,8 +524,11 @@ KD="$XDG_CACHE_HOME/agentic-advisor/kiro"
 had_state() { [ -s "$KD/$SID.task" ] && compgen -G "$KD/$SID.signals.*.*" >/dev/null; }
 check "state: the task's ticket and decision_id, and its file grades, are kept for its held edits" had_state
 run trigger UserPromptSubmit ',"prompt":"now refactor the lexer"'
-ticketless_task() { [ ! -e "$KD/$SID.task" ] && ! compgen -G "$KD/$SID.signals.*.*" >/dev/null && compgen -G "$KD/$SID.signals.*" >/dev/null; }
-check "prompt: a new task without a ticket drops the last task's file grades, ticket and decision_id" ticketless_task
+ticketless_task() { [ ! -e "$KD/$SID.task" ] && ! compgen -G "$KD/$SID.signals.*" >/dev/null; }
+check "prompt: a new task without a ticket drops the last task's grades, ticket and decision_id" ticketless_task
+FAIL_GRADE=1 run trigger UserPromptSubmit ',"prompt":"fix ABC-126 in the lexer"'
+failed_prompt_ticket() { grep -q 'unavailable' <<<"$out" && [ "$(jq -r .ticket "$KD/$SID.task")" = ABC-126 ]; }
+check "prompt: the ticket is kept for the task's holds when the prompt's own call fails" failed_prompt_ticket
 : > "$T/args"
 LINEARB_AGENTIC_ADVISOR_ENABLED=false run trigger UserPromptSubmit ',"prompt":"fix ABC-125"' "sess_offsession1"
 off_no_fetch() { [ -z "$out" ] && ! grep -q 'ABC-125' "$T/args"; }

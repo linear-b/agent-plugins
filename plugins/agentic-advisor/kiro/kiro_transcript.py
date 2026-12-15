@@ -9,6 +9,8 @@ resumes by byte offset (coding_activity.py) never sees earlier records change.
 
 import difflib
 import fcntl
+import glob
+import hashlib
 import json
 import os
 import subprocess
@@ -98,11 +100,28 @@ def _branch(cwd):
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() != "HEAD" else ""
 
 
-def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False, after="", shell=None):
+def command_hash(command):
+    return hashlib.sha256(command.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _shell_edits(prefix, command):
+    """The line changes shell_edits.py counted for this command's earliest unread run, as a Claude diff."""
+    for path in sorted(glob.glob(f"{glob.escape(prefix)}.*.{command_hash(command)}.json")):
+        try:
+            with open(path) as f:
+                files = json.load(f)
+            os.unlink(path)
+            return [{"filePath": e["filePath"], "hunks": [{"lines": ["+"] * e["added"] + ["-"] * e["deleted"]}]} for e in files]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return []
+
+
+def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False, after="", shell=""):
     """Kiro records -> Claude records. `calls` and `done` carry tool calls across runs (updated in place).
     `sidechain` marks a subagent's records, as Claude Code does, so they count edits but not turns or time.
     `after` skips records up to that timestamp (already written before Kiro rewrote the file).
-    `shell`: command -> its line changes in run order, from shell_edits.py (consumed in place)."""
+    `shell`: the path prefix of shell_edits.py's line counts, each deleted once read."""
     for raw in lines:
         try:
             rec = json.loads(raw)
@@ -152,11 +171,10 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
             result = {"type": "tool_result", "tool_use_id": tid, "content": "" if ok else text, "is_error": not ok}
             out = {**base, "type": "user", "message": {"role": "user", "content": [result]}}
             name, args = calls[tid]
-            ran = (shell or {}).get(str(args.get("command") or ""))
-            edits = ran.pop(0) if name == "Bash" and ran else []
-            if ok and edits:
-                diff = [{"filePath": e["filePath"], "hunks": [{"lines": ["+"] * e["added"] + ["-"] * e["deleted"]}]} for e in edits]
-                out["toolUseResult"] = {"bashEditDiff": {"files": diff}}
+            if shell and name == "Bash":  # a failed command may have edited files too
+                files = _shell_edits(shell, str(args.get("command") or ""))
+                if files:
+                    out["toolUseResult"] = {"bashEditDiff": {"files": files}}
             if ok and patches and name in ("Edit", "Write") and p.get("filePath"):
                 out["toolUseResult"] = {
                     "filePath": p["filePath"],
@@ -212,23 +230,6 @@ def _new_lines(path, offset):
     return data[:end].decode("utf-8", "replace").split("\n")[:-1], offset + end
 
 
-def _load_shell(path):
-    """shell_edits.py's log -> command -> [its file edits, per run in order]."""
-    runs = {}
-    try:
-        with open(path) as f:
-            for line in f:
-                try:
-                    r = json.loads(line)
-                    files = [e for e in r["files"] if isinstance(e.get("added"), int) and isinstance(e.get("deleted"), int)]
-                    runs.setdefault(str(r["command"]), []).append(files)
-                except (ValueError, KeyError, TypeError, AttributeError):
-                    continue
-    except OSError:
-        pass
-    return runs
-
-
 def main(argv):
     if len(argv) < 3:
         return 1
@@ -254,8 +255,7 @@ def main(argv):
         offsets, calls, done, last = _load_state(out + ".state", out, session_dir)
         fresh = not offsets
         branch = _branch(cwd) if patches and cwd else ""  # coding activity tags the branch and its ticket
-        shell_file = out[: -len(".full.jsonl")] + ".shell.jsonl" if patches and out.endswith(".full.jsonl") else ""
-        shell = _load_shell(shell_file)
+        shell = out[: -len(".full.jsonl")] + ".shell" if patches and out.endswith(".full.jsonl") else ""
         chunk = []
         for name in _sources(session_dir):
             start = offsets.get(name, 0)
@@ -270,10 +270,6 @@ def main(argv):
                 except (ValueError, AttributeError):
                     continue
             chunk.extend(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in records)
-        if shell_file and os.path.exists(shell_file):  # keep only commands whose result hasn't been read yet
-            left = [{"command": c, "files": e} for c, runs in shell.items() for e in runs]
-            with open(shell_file, "w") as f:
-                f.write("".join(json.dumps(r) + "\n" for r in left))
         with open(out, "w" if fresh else "a", encoding="utf-8") as f:
             f.write("".join(chunk))
         state = {

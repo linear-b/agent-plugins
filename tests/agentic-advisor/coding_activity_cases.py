@@ -113,6 +113,13 @@ def test_shell_edits_count_but_a_checkout_does_not():
     assert counts(records)[A] == {"shell_lines_added": 2, "shell_lines_deleted": 1}
 
 
+def test_git_options_and_env_vars_do_not_hide_a_tree_command():
+    for cmd in ("git --no-pager stash pop", "git -c core.pager=cat -C x stash pop", "GIT_PAGER=cat git stash pop"):
+        assert ca.GIT_TREE_OP.search(cmd), cmd
+    for cmd in ("git --no-pager diff", "git log --grep checkout", "echo git stash pop"):
+        assert not ca.GIT_TREE_OP.search(cmd), cmd
+
+
 def test_commits_and_created_prs():
     records = [
         tool_use("b1", "Bash", command="git commit -m x"),
