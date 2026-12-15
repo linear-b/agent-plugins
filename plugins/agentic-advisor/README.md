@@ -28,7 +28,7 @@ agent-plugins/plugins/agentic-advisor/kiro/install.sh --token
 
 To roll it out to everyone, have your device-management tool (Jamf, Kandji, Intune) run the same command as each developer, with `LINEARB_API_TOKEN` set and `--observability --token`. Kiro's own Enterprise Management can distribute skills but not hooks or environment variables, so it can't install this on its own.
 
-On Kiro the prompt hook fetches the LinearB signals and hands the model only the figures, so the model never sees the token and Kiro's approve-for-me check has nothing to refuse. The first time the skill loads, Kiro asks to allow it: choose **Create allow rule to approve future similar actions** once (Kiro's managed settings can't pre-approve it for an org). The grade, the hold before the first edit, the effort report and coding activity work as in Claude Code, with `source: kiro`. Reports name the signed-in Kiro account's email (`kiro-cli whoami`) as the contributor, ahead of git's. Edit line counts come from Kiro's before/after copies of each edited file, and lines changed by shell commands from comparing the repo's files (ignored ones left out) right before and after each command; that snapshot lives in a private cache folder and is deleted after the command. Not on Kiro: token counts (Kiro records credits, not tokens) and showing the verdict line as a notice. As in Claude Code, the hold covers Kiro's file-edit tools, not files changed by a shell command.
+On Kiro the prompt hook fetches the LinearB signals and hands the model only the figures, so the model never sees the token and Kiro's approve-for-me check has nothing to refuse. The first time the skill loads, Kiro asks to allow it: choose **Create allow rule to approve future similar actions** once (Kiro's managed settings can't pre-approve it for an org). The grade, the hold before the first edit, the effort report and coding activity work as in Claude Code, with `source: kiro`. Reports name the signed-in Kiro account's email (`kiro-cli whoami`) as the contributor, ahead of git's. Edit line counts come from Kiro's before/after copies of each edited file, and lines changed by shell commands from comparing the repo's files (ignored ones left out) right before and after each command; that snapshot lives in a private cache folder and is deleted after the command. Not on Kiro: token counts, context size and compactions (Kiro records credits, not tokens) and showing the verdict line as a notice. As in Claude Code, the hold covers Kiro's file-edit tools, not files changed by a shell command.
 
 ## What you'll see
 
@@ -55,7 +55,7 @@ Auto-fires (once per repo, per session) on a Jira ticket in the prompt, code-tas
 
 Bundled hooks can report each effort decision to LinearB's reported-metrics API as the custom metric **`agentic_advisor.effort_decision`** (`source: claude-code`), so adoption is visible in the platform (usage per developer / per repo / by effort level). **It's on by default** whenever `LINEARB_API_TOKEN` is set — the same token the skill needs for its reads. Turn it off with `export LINEARB_TELEMETRY=0`. It's fire-and-forget: failures never block or slow your turn.
 
-**What it reports** — two kinds of event, distinguished by `tags.phase`:
+**What it reports** — effort events, of two kinds distinguished by `tags.phase`:
 
 | event | when | `value` | token tag |
 | --- | --- | --- | --- |
@@ -75,10 +75,18 @@ Fields on both events:
 | `tags.branch`, `tags.ticket` | current git branch (join key to the PR later opened from it) and a Jira-style key parsed from it |
 | `tags.session_name`, `tags.model` | session title + model, for grouping |
 | `tags.plugin_version` | the plugin version that produced the event |
+| `tags.session_id`, `tags.event_uuid` | the session, and a unique id per event |
 
-Decision events also carry `tags.evidence` (the verdict's evidence snippet), `tags.grading_duration_s`, and `tags.actual_effort` (the session's reasoning-effort setting, when Claude Code exposes it).
+Decision events also carry `tags.turn` (the number of the prompt in the session), `tags.decision_id` (the grade call behind the verdict), `tags.evidence` (the verdict's evidence snippet), `tags.grading_duration_s`, and `tags.actual_effort` (the session's reasoning-effort setting, when Claude Code exposes it).
 
-All of this is sent **only to your own LinearB org** — the org your `LINEARB_API_TOKEN` belongs to — over HTTPS to your LinearB API (`public-api.linearb.io` unless you set `LINEARB_API_URL`); nothing goes anywhere else. It's the same data you can already see in your LinearB workspace, readable there by the metric name `agentic_advisor.effort_decision` (group by contributor / repo / effort level).
+Two more events say how the skill was used. They carry the same contributor, repo, branch and version fields, and `value` is always `1`:
+
+| metric | when | tags |
+| --- | --- | --- |
+| **`agentic_advisor.skill_usage`** | once per run of the skill, also without a grade | `skill`, `turn`, `session_id`, `decision_id`, `started_by` (`model` or `user`), `outcome` (`graded`, `skipped` or `no_verdict`) |
+| **`agentic_advisor.advisor_context`** | once per grade call | `turn`, `session_id`, `status` (`received` or `unavailable`), `decision_id`, `grade`, `evidence` (LinearB's answer), `error` (such as `http_401` or `no_response`) |
+
+All of this is sent **only to your own LinearB org** — the org your `LINEARB_API_TOKEN` belongs to — over HTTPS to your LinearB API (`public-api.linearb.io` unless you set `LINEARB_API_URL`); nothing goes anywhere else. It's the same data you can already see in your LinearB workspace, readable there by metric name, such as `agentic_advisor.effort_decision` (group by contributor / repo / effort level).
 
 **Setup** — this plugin reads LinearB entirely through the **public API** (no MCP connector). Create an org-scoped API token (**LinearB → Settings → API Tokens → Create API Token**) and add it to `~/.claude/settings.json` under `env`; the *same* token both reads health signals and reports telemetry. Rolling out to the whole org? Put the same `env` block in your Claude Code managed settings instead (see the repo README).
 
@@ -110,13 +118,23 @@ Add `"LINEARB_AGENTIC_ADVISOR_MODES": "observability"` (or `"all"`) to the same 
 | `tokens_input`, `tokens_output`, `tokens_cache_read`, `tokens_cache_creation`, `model`, `model_breakdown` | token use per model |
 | `branch`, `ticket`, `effort`, `plugin_version`, `identity_source`, `event_uuid` | context, as on the effort events |
 
-Every count is on every event, `0` when there was none. Session-wide counts (activity and tokens) go on one repo per report and are `0` on the others, so sums never double-count. **Counts only**: no file paths, code, diffs or prompts are sent; the repo and contributor are identified as on the effort events. It goes only to your own LinearB org, like the rest of the reporting, and `LINEARB_TELEMETRY=0` turns it off. Needs `python3`.
+Every count is on every event, `0` when there was none. Session-wide counts (activity and tokens) go on one repo per report and are `0` on the others, so sums never double-count. **Counts only**: no file paths, code, diffs or prompts are sent; the repo and contributor are identified as on the effort events. It goes only to your own LinearB org, like the rest of the reporting, and `LINEARB_TELEMETRY=0` turns it off.
+
+The same mode sends two events about each turn (a prompt and the work that follows it), at most the 10 latest turns per report. A turn still running at a report continues in the next one, so add up its events by `session_id` and `turn`:
+
+| metric | `value` | tags |
+| --- | --- | --- |
+| **`agentic_advisor.turn`** | active seconds | `turn`, `prompts`, `interrupts`, `subagents`, `compactions`, `context_tokens`, `active_time_s`, `duration_s` (with idle gaps), `tool_calls`, `tool_failures`, `tool_rejections` (by you), `tool_blocked` (by a hook or permission rule), and the token and model tags above |
+| **`agentic_advisor.tool_usage`** | calls of one tool in one turn | `turn`, `tool_name`, `calls`, `failures`, `rejections`, `blocked` |
+
+Both also carry `session_id`, `tool` and the context tags. `tool_name` is a built-in tool's name; an MCP tool is sent only as a well-known product (`mcp_github`) or `mcp_other`, never its own name.
 
 ## Requirements
 
 - **`LINEARB_API_TOKEN`** set (see Setup) — used for both reading signals and reporting. Without it, the skill degrades to MEDIUM rather than failing.
-- `jq`, `git`, and `curl` on PATH (used by the bundled hooks and the skill's API calls).
-- `python3` (optional): without it grades are still reported, but token counts and grading time are left out, and coding observability is off.
+- **Python 3.9 or newer** as `python3` on PATH: the hooks run on it. Without it they do nothing (no nudges, holds or reports) and `report.log` says so.
+- `git` and `curl` on PATH, and `jq` for the skill's API calls.
+- macOS or Linux. Native Windows isn't supported; use WSL.
 - No MCP connector required.
 
 ## Opting out
@@ -136,6 +154,7 @@ Each line starts with the time and plugin version, then one outcome:
 - **Trigger:** when it nudged the agent to run the skill (and why: a ticket key or code-task keywords), and when it held a tool call until the grade or the verdict line existed.
 - **Skipped report:** the reason, for example `LINEARB_API_TOKEN not set in this session`, `no git remote resolved` or `skill never ran in this session`.
 - **Sent event:** the grade, repo and HTTP status: `200` = recorded, `401`/`403` = bad token, `422` = rejected payload (with the server's reason).
-- **Error:** network failures with curl's reason (for example `Could not resolve host`), or a payload that couldn't be built.
+- **Error:** network failures with curl's reason (for example `Could not resolve host`), or an event that couldn't be sent.
+- **Hooks off:** `python3 is missing or failed, the hooks are off`: install Python 3.9 or newer, or put it on the `PATH` Claude Code starts with.
 
 No line contains your token, prompt or the payload; emails in server responses are redacted. The log is private to your user (folder 0700, file 0600).

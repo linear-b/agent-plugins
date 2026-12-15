@@ -35,6 +35,7 @@ fi
 for cmd in jq git curl python3; do
   command -v "$cmd" >/dev/null 2>&1 || { echo "Agentic Advisor needs '$cmd' on PATH." >&2; exit 1; }
 done
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' || { echo "Agentic Advisor needs Python 3.9 or newer (python3 on PATH)." >&2; exit 1; }
 
 # The token comes from the environment or a hidden prompt, never the command line (process lists, history).
 token=""
@@ -63,8 +64,10 @@ rm -rf "$dest"
 mv "$dest.new" "$dest"
 
 rm -rf "$skill"
+# The command users already approved in Kiro runs git-facts.sh: keep that name in its copies.
+cp "$dest/kiro/git-facts.sh" "$dest/skills/agentic-advisor/"
 cp -R "$dest/skills/agentic-advisor" "$skill"
-# Kiro's copy of the skill takes its LinearB figures from the prompt hook (signals.sh), which holds the token:
+# Kiro's copy of the skill takes its LinearB figures from the prompt hook (signals.py), which holds the token:
 # Kiro's approve-for-me check refuses a skill that calls an API with one. Claude Code's copy is unchanged.
 awk -v ins="$dest/kiro/skill-signals.md" '
   function rep(s, a, b,   i) { while ((i = index(s, a)) > 0) s = substr(s, 1, i - 1) b substr(s, i + length(a)); return s }
@@ -73,6 +76,7 @@ awk -v ins="$dest/kiro/skill-signals.md" '
   /^## Error Handling/ { exit }   # API failure cases: Signals on Kiro covers them
   /^## (Before Gathering|Effort Level)/ { skip = 0 }
   skip { next }
+  { $0 = rep($0, "python3 \"<skill base directory>/git_facts.py\"", "bash \"<skill base directory>/git-facts.sh\""); $0 = rep($0, "git_facts.py", "git-facts.sh") }
   /^```bash$/ { buf = $0; inblock = 1; next }
   inblock { if ($0 ~ /rerun the grade call/) $0 = "# then grade the files from these counts as Signals on Kiro says"; buf = buf "\n" $0; if ($0 == "```") { inblock = 0; if (buf !~ /pm\/issues|agentic-advisor\/grade/) print buf }; next }
   {

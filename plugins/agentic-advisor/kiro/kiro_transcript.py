@@ -171,7 +171,7 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
                 text = p.get("content") if isinstance(p.get("content"), str) else ""
                 ok = bool(p.get("success"))
                 if HOOK_DENIED in text:
-                    text = "hook error: " + text
+                    text = f"PreToolUse:{calls[tid][0]} hook error: {text}"  # as Claude Code words it
             done[tid] = 1
             result = {"type": "tool_result", "tool_use_id": tid, "content": "" if ok else text, "is_error": not ok}
             out = {**base, "type": "user", "message": {"role": "user", "content": [result]}}

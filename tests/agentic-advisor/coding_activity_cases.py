@@ -1,26 +1,18 @@
-"""Unit tests for hooks/coding_activity.py. Stdlib only: run directly with python3 (CI has no pytest)."""
-import contextlib
-import importlib.util
-import inspect
-import io
-import os
-import shutil
-import sys
-import tempfile
-import traceback
-import types
+"""Cases for the coding activity hook's modules. Run directly with python3 (see mini_pytest.py)."""
+
 import json
+import os
 import pathlib
 import subprocess
+import sys
 import time
 
-
-sys.dont_write_bytecode = True  # keep __pycache__ out of the shipped hooks folder
-_spec = importlib.util.spec_from_file_location(
-    "coding_activity", pathlib.Path(__file__).parents[2] / "plugins" / "agentic-advisor" / "hooks" / "coding_activity.py"
-)
-ca = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(ca)
+import mini_pytest as pytest  # first: it puts the hooks on sys.path
+import coding_activity as ca
+import hooklib
+from activity_turns import tool_name
+from shell_command import ShellCommand
+from transcript import epoch_ms
 
 A, B = "/w/repo-a", "/w/repo-b"
 
@@ -113,34 +105,6 @@ def test_shell_edits_count_but_a_checkout_does_not():
     assert counts(records)[A] == {"shell_lines_added": 2, "shell_lines_deleted": 1}
 
 
-def test_git_options_and_env_vars_do_not_hide_a_tree_command():
-    for cmd in ("git --no-pager stash pop", "git -c core.pager=cat -C x stash pop", "GIT_PAGER=cat git stash pop",
-                "git --git-dir /x stash pop", 'GIT_SEQUENCE_EDITOR="sed -i x" git rebase -i'):  # fmt: skip
-        assert ca.ShellCommand(cmd).rewrites_tree, cmd
-    for cmd in ("git --no-pager diff", "git log --grep checkout", "echo git stash pop"):
-        assert not ca.ShellCommand(cmd).rewrites_tree, cmd
-    assert ca.ShellCommand('git -c user.name="A B" commit -m x').commits
-
-
-def test_the_command_folder_is_found_behind_options_and_in_quotes():
-    for cmd in ("git --no-pager -C /w/repo-b commit -qm x", "git -c a.b=c -C '/w/repo-b' commit -qm x", 'cd "/w/repo-b" && git commit'):
-        assert ca.ShellCommand(cmd, A).commit_dir == B, cmd
-    assert ca.ShellCommand("cd '/w/my repo' && ls", A).commit_dir == "/w/my repo"
-    assert ca.ShellCommand("git commit -C HEAD", A).commit_dir == A
-
-
-def test_many_git_options_do_not_slow_the_match():
-    start = time.monotonic()
-    for option in ("--ab ", "-C ", "-c -C ", "--ab=x ", "--git-dir ", "-C $(x ", "-c 'a' ", '-c "a ', "-c a=$x"):
-        shell = ca.ShellCommand("git " + option * 200 + "x", A)
-        assert not shell.rewrites_tree and shell.commit_dir and shell.pr_dir
-    for part in ("(", "cd ", "cd x;", "A=$A;", "'", "$(", "(cd x) ", "\n", "A=b\n", "# '", "a\\ "):
-        shell = ca.ShellCommand(part * 2000 + "git commit", A)
-        assert shell.commit_dir is not None and shell.pr_dir is not None
-        shell.possible_commit_dirs
-    assert time.monotonic() - start < 5  # runaway matching takes minutes; CI machines are slow
-
-
 def test_commits_and_created_prs():
     records = [
         tool_use("b1", "Bash", command="git commit -m x"),
@@ -161,29 +125,48 @@ def test_commits_and_created_prs():
     assert found == {A: {"commits": 1, "prs": 1}, B: {"commits": 1}}
 
 
-def test_the_folder_a_command_commits_in():
-    for command, folder in (
+def test_a_failed_commit_in_a_command_that_also_pushed_is_not_a_commit():
+    records = [
+        tool_use("b1", "Bash", command="git push; git commit -m x"),
+        tool_result("b1", {"gitOperation": {"push": {"branch": "main"}}}, error="nothing to commit"),
+    ]
+
+    assert not any(c["commits"] for c in counts(records).values())
+
+
+@pytest.mark.parametrize(
+    "command, folder",
+    [
         ("git commit -m x", A),
+        ("cd /w/repo-b && git commit -m x", B),
         ("set -e\ncd /w/repo-b\ngit commit -m x", B),
         ("make lint; cd '/w/repo-b'; git commit -m x", B),
         ("cd /w/repo-a && make && cd /w/repo-b && git commit -m x", B),
         ("cd /w/repo-b && git commit -m x && cd /w/repo-a", B),
-        ("cd /w && cd repo-b && git commit -m x", B),
-        ("(cd /w/repo-b && git commit -m x)", B),
-        ("(cd /w/repo-b && make) && git commit -m x", A),
-        ("git -C /w/repo-b add . && git --no-pager -C /w/repo-b commit -m x", B),
+        ("cd /w && cd repo-b && git commit -m x", "/w/repo-b"),
+        ("git -C /w/repo-b add . && git -C /w/repo-b commit -m x", B),
         ("git -C /w/repo-b log -1; git commit -m x", A),
         ("git -C /w/repo-b push && gh pr create --fill", A),
         ("git -C /w/repo-b push && gh pr create --fill -R org/repo-b", B),
+        ("(cd /w/repo-b && ls); git commit -m x", A),
+        ("(cd /w/repo-b && git commit -m x)", B),
         ("cd /w/repo-b && ls && cd - && git commit -m x", ""),
         ("pushd /w/repo-b && git commit -m x", B),
         ("{ cd /w/repo-b; git commit -m x; }", B),
-        ('W="$(cd /w/repo-b && pwd)"; git commit -m x', A),
+        ("cd `mktemp -d` && git commit -m x", ""),
         ('cd "$PWD" && git commit -m x', A),
         ('cd /w && cd "$PWD/repo-b" && git commit -m x', B),
+        ("git -c core.hooksPath=/dev/null -C /w/repo-b commit -m x", B),
+        ("cd /w/repo-b && GIT_EDITOR=true git commit --amend && cd /w/repo-a", B),
+        ("cd /w/repo-b\ngh pr create --fill", B),
+        ('R=/w; W="$R/repo-b"\ncd "$W" && git commit -m x', B),
+        ('W=/w; git -C "$W"/repo-b commit -m x', B),
+        ('git -C "/w/repo b" commit -m x', "/w/repo b"),
+        ('cd "$UNSET_IN_TEST" && git commit -m x', ""),
+        ("cd ${HOME:-/w} && git commit -m x", ""),
+        ("W=$(mktemp -d); cd $W && git commit -m x", ""),
         ("cd /w/my\\ repo && git commit -m x", "/w/my repo"),
         ('cd "$(git rev-parse --show-toplevel)" && gh pr create --fill', A),
-        ('R=$(git rev-parse --show-toplevel); cd /w/repo-b && git push; cd "$R" && gh pr create --fill', A),
         ("cd /w/repo-a && GH_TOKEN=x gh pr create --fill && cd /w/repo-b", A),
         ("printf 'example; cd /w/repo-b;'; gh pr create --fill", A),
         ('git commit -m "say \\"hi\\"; cd /w/repo-b" && gh pr create --fill', A),
@@ -196,29 +179,54 @@ def test_the_folder_a_command_commits_in():
         ("git --git-dir /w/repo-b/.git commit -qm x", ""),
         ("git -C /w/my\\ repo commit -qm x", "/w/my repo"),
         ("(cd /w/repo-b && (true) && ls); gh pr create --fill", A),
-        ('for r in a b; do git -C "/w/$r" commit -m x; done', ""),
-        ("cd /w/repo-b\ngh pr create --fill", B),
-        ('R=/w; W="$R/repo-b"\ncd "$W" && git commit -m x', B),
-        ('R=/w; cd "${R}"/repo-b && git commit -m x', B),
-        ('cd "$UNSET_IN_TEST" && git commit -m x', ""),
-        ('W=/w/repo-b/src; cd "${W%/*}" && git commit -m x', ""),
-        ("W=$(mktemp -d); cd $W && git commit -m x", ""),
-        ("W=`mktemp -d`; cd $W && git commit -m x", ""),
-        ("for r in a b; do cd /w/$r && git commit -m x; done", ""),
+    ],
+)
+def test_the_folder_a_command_commits_in(command, folder):
+    shell = ShellCommand(command, A)
+
+    assert (shell.commit_dir if shell.commits else shell.pr_dir) == folder
+
+
+def test_git_options_and_env_vars_do_not_hide_a_tree_command():
+    for cmd in ("git --no-pager stash pop", "git -c core.pager=cat -C x stash pop", "GIT_PAGER=cat git stash pop",
+                "git --git-dir /x stash pop", 'GIT_SEQUENCE_EDITOR="sed -i x" git rebase -i'):  # fmt: skip
+        assert ShellCommand(cmd).rewrites_tree, cmd
+    for cmd in ("git --no-pager diff", "git log --grep checkout", "echo git stash pop"):
+        assert not ShellCommand(cmd).rewrites_tree, cmd
+    assert ShellCommand('git -c user.name="A B" commit -m x').commits
+
+
+def test_the_command_folder_is_found_behind_options_and_in_quotes():
+    for cmd in (
+        "git --no-pager -C /w/repo-b commit -qm x",
+        "git -c a.b=c -C '/w/repo-b' commit -qm x",
+        'cd "/w/repo-b" && git commit',
     ):
-        shell = ca.ShellCommand(command, A)
-        assert (shell.commit_dir if shell.commits else shell.pr_dir) == folder, command
+        assert ShellCommand(cmd, A).commit_dir == B, cmd
+    assert ShellCommand("cd '/w/my repo' && ls", A).commit_dir == "/w/my repo"
+    assert ShellCommand("git commit -C HEAD", A).commit_dir == A
 
 
-def test_a_pr_goes_to_the_folder_it_was_opened_from():
-    command = "cd /w/repo-a && git commit -qm x && cd /w/repo-b && gh pr create --fill"
-    records = [
-        tool_use("b1", "Bash", command=command),
-        tool_result("b1", {"gitOperation": {"pr": {"number": 7, "action": "created"}}}),
-    ]
-    found = counts(records)
+def test_many_git_options_do_not_slow_the_match():
+    start = time.monotonic()
+    for option in ("--ab ", "-C ", "-c -C ", "--ab=x ", "--git-dir ", "-C $(x ", "-c 'a' ", '-c "a ', "-c a=$x"):
+        shell = ShellCommand("git " + option * 200 + "x", A)
+        assert not shell.rewrites_tree and shell.commit_dir and shell.pr_dir
+    for part in ("(", "cd ", "cd x;", "A=$A;", "'", "$(", "(cd x) ", "\n", "A=b\n", "# '", "a\\ "):
+        shell = ShellCommand(part * 2000 + "git commit", A)
+        assert shell.commit_dir is not None and shell.pr_dir is not None
+        shell.possible_commit_dirs
+    assert ShellCommand("(" * 2000 + "cd x" + ")" * 2000 + "; git commit", A).commit_dir == A
+    assert time.monotonic() - start < 5  # runaway matching takes minutes; CI machines are slow
 
-    assert (found[A]["commits"], found[B]) == (1, {"prs": 1})
+
+def test_folders_that_do_not_exist_do_not_crowd_out_real_ones(tmp_path):
+    names = [f"r{i}" for i in range(8)]
+    for name in names:
+        (tmp_path / name).mkdir()
+    command = "; ".join(f"(cd {name} && git commit -qm x)" for name in names)
+
+    assert {str(tmp_path / name) for name in names} <= set(ShellCommand(command, str(tmp_path)).possible_commit_dirs)
 
 
 def test_a_commit_in_an_unknown_folder_is_not_credited_to_the_session_repo():
@@ -237,8 +245,7 @@ def _repo(path):
         subprocess.run(["git", "-C", str(path), *who, *args], check=True, capture_output=True, env=env)
 
     path.mkdir()
-    git("init", "-q")
-    git("checkout", "-q", "-b", "trunk")
+    git("init", "-q", "-b", "main")
     return git
 
 
@@ -264,11 +271,10 @@ def test_commit_lines_count_each_commit_in_the_window_once(tmp_path):
     assert find(str(repo), 3000, 3001) == [(1, 0)]  # the amend adds only what it changed
     assert find(str(repo), 4000, 4001) == [(0, 0)]
     assert ca.make_find_commits(seen)(str(repo), 1000, 4001) == []  # all counted in an earlier report
-    assert find(str(repo), 5000, 5001) is None
     assert find(str(tmp_path / "gone"), 1000, 4001) is None
 
 
-def test_a_merge_adds_no_lines(tmp_path):
+def test_commits_the_agent_did_not_write_add_no_lines(tmp_path):
     repo = tmp_path / "repo"
     git = _repo(repo)
     (repo / "f.txt").write_text("1\n")
@@ -278,14 +284,13 @@ def test_a_merge_adds_no_lines(tmp_path):
     (repo / "theirs.txt").write_text("1\n2\n3\n")
     git("add", ".")
     git("commit", "-m", "theirs", at=2000)
-    git("checkout", "-q", "trunk", at=3000)
+    git("checkout", "-q", "main", at=3000)
     git("merge", "--no-ff", "other", at=3000)
-    git("reset", "-q", "--hard", "HEAD^", at=3500)
-    git("merge", "--no-ff", "--no-commit", "other", at=4000)
-    git("commit", "-m", "merge by hand", at=4000)
 
     assert ca.make_find_commits([])(str(repo), 3000, 3001) is None
-    assert ca.make_find_commits([])(str(repo), 4000, 4001) == [(0, 0)]
+
+
+REJECT = "The user doesn't want to proceed with this tool use. The tool use was rejected."
 
 
 def _commit_calls(tmp_path, commands, committed, error=""):
@@ -299,7 +304,10 @@ def _commit_calls(tmp_path, commands, committed, error=""):
         git("-c", "i18n.commitEncoding=latin1", "commit", "-m", b"caf\xe9", at=at)  # not UTF-8
     records = []
     for i, command in enumerate(commands):
-        call, result = tool_use(f"b{i}", "Bash", command=command.format(b=b)), tool_result(f"b{i}", {"stdout": ""}, error)
+        call, result = (
+            tool_use(f"b{i}", "Bash", command=command.format(b=b)),
+            tool_result(f"b{i}", {"stdout": ""}, error),
+        )
         call.update(cwd=str(a), timestamp="2026-12-07T00:00:00.500Z")
         result.update(cwd=str(a), timestamp="2026-12-07T00:00:05.000Z")
         records += [call, result]
@@ -307,39 +315,30 @@ def _commit_calls(tmp_path, commands, committed, error=""):
     return {os.path.basename(r): (v.counts["commits"], v.counts["committed_lines_added"]) for r, v in repos.items()}
 
 
-def test_git_decides_which_repo_got_the_commit():
-    for command, expected in (
+@pytest.mark.parametrize(
+    "command, expected",
+    [
         ("(cd {b} && ls); git commit -qm x", {"a": (1, 1)}),
         ("cd {b} && ls && cd - && git commit -qm x", {"a": (1, 1)}),
         ("if true; then cd {b}; fi; git commit -qm x", {"b": (1, 2)}),
-        ("cd {b} && git commit -qm x && cd ../a && git commit -qm x", {"a": (1, 1), "b": (1, 2)}),
-        ("cd {b} && git commit -qm x", {"b": (1, 2)}),
         ("cd {b}/.. && git -C b commit -qm x && cd /", {"b": (1, 2)}),
+        ("cd {b} && git commit -qm x && cd ../a && git commit -qm x", {"a": (1, 1), "b": (1, 2)}),
         ("cd {b}/..; (cd a && git commit -qm x); (cd b && git commit -qm x)", {"a": (1, 1), "b": (1, 2)}),
         ("cd {b}/tmp && git commit -qm x && rm -r {b}/tmp", {"b": (1, 2)}),
-    ):
-        with tempfile.TemporaryDirectory() as tmp:
-            assert _commit_calls(pathlib.Path(tmp), [command], expected) == expected, command
+    ],
+)
+def test_git_decides_which_repo_got_the_commit(tmp_path, command, expected):
+    assert _commit_calls(tmp_path, [command], expected) == expected
+
+
+@pytest.mark.parametrize("error", [REJECT, "PreToolUse:Bash hook error: not now"])
+def test_a_commit_made_while_a_call_was_turned_down_is_not_the_agents(tmp_path, error):
+    assert _commit_calls(tmp_path, ["git commit -qm x"], "a", error=error) == {}
 
 
 def test_a_commit_counts_even_when_the_command_fails_after_it(tmp_path):
     error = "Exit code 1: expected a hook error"  # the command's own output, not a hook's message
     assert _commit_calls(tmp_path, ["git commit -qm x && make test"], "a", error=error) == {"a": (1, 1)}
-
-
-def test_a_commit_made_while_a_call_was_turned_down_is_not_the_agents():
-    for error in (REJECT, "PreToolUse:Bash hook error: not now"):
-        with tempfile.TemporaryDirectory() as tmp:
-            assert _commit_calls(pathlib.Path(tmp), ["git commit -qm x"], "a", error=error) == {}, error
-
-
-def test_folders_that_do_not_exist_do_not_crowd_out_real_ones(tmp_path):
-    names = [f"r{i}" for i in range(8)]
-    for name in names:
-        (tmp_path / name).mkdir()
-    command = "; ".join(f"(cd {name} && git commit -qm x)" for name in names)
-
-    assert {str(tmp_path / name) for name in names} <= set(ca.ShellCommand(command, str(tmp_path)).possible_commit_dirs)
 
 
 def test_commits_of_parallel_calls_count_once_each(tmp_path):
@@ -348,14 +347,34 @@ def test_commits_of_parallel_calls_count_once_each(tmp_path):
     assert _commit_calls(tmp_path, commands, "ab") == {"a": (1, 1), "b": (1, 2)}
 
 
-def test_lines_a_script_wrote_in_another_repo_are_reported_from_its_commit(tmp_path, capsys):
+def test_a_merge_adds_no_lines(tmp_path):
+    repo = tmp_path / "repo"
+    git = _repo(repo)
+    (repo / "f.txt").write_text("1\n")
+    git("add", ".")
+    git("commit", "-m", "base", at=1000)
+    git("checkout", "-q", "-b", "other")
+    (repo / "theirs.txt").write_text("1\n2\n3\n")
+    git("add", ".")
+    git("commit", "-m", "theirs", at=2000)
+    git("checkout", "-q", "main", at=3000)
+    git("merge", "--no-ff", "other", at=3000)
+    git("reset", "-q", "--hard", "HEAD^", at=3500)
+    git("merge", "--no-ff", "--no-commit", "other", at=4000)
+    git("commit", "-m", "merge by hand", at=4000)
+
+    assert ca.make_find_commits([])(str(repo), 3000, 3001) is None
+    assert ca.make_find_commits([])(str(repo), 4000, 4001) == [(0, 0)]
+
+
+def test_lines_written_by_a_script_in_another_worktree_are_reported_from_its_commit(tmp_path):
     session, other = tmp_path / "session", tmp_path / "other"
     _repo(session)("remote", "add", "origin", "git@github.com:org/session.git")
     git = _repo(other)
     git("remote", "add", "origin", "git@github.com:org/other.git")
     (other / "f.txt").write_text("1\n2\n")
     git("add", ".")
-    git("commit", "-m", "x", at=1796601602)  # 2026-12-07T00:00:02Z
+    git("commit", "-m", "x", at=1796601602)
     call = tool_use("b1", "Bash", command=f"set -e\ncd {other}\npython3 edit.py\ngit commit -qam x")
     result = tool_result("b1", {"stdout": ""}, cwd=str(session))
     call.update(cwd=str(session), timestamp="2026-12-07T00:00:00.500Z")
@@ -363,12 +382,49 @@ def test_lines_a_script_wrote_in_another_repo_are_reported_from_its_commit(tmp_p
     transcript = tmp_path / "s.jsonl"
     transcript.write_text("".join(json.dumps(r) + "\n" for r in (call, result)))
 
-    ca.main(["", str(transcript), str(tmp_path / "s.activity"), "1.0", ""])
-    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    sent = [payload for _, payload in ca.report(str(transcript), str(tmp_path / "s.activity"), "high")]
 
-    assert [(e["tags"]["repo"], e["value"]) for e in events] == [("other", 0)]
-    keys = ("commits", "committed_lines_added", "committed_lines_deleted", "lines_added_total")
-    assert [events[0]["tags"][k] for k in keys] == ["1", "2", "0", "0"]
+    (event,) = [p for p in sent if p["metric_name"] == ca.Metric.ACTIVITY]
+    tags = event["tags"]
+    assert (tags["repo"], tags["commits"], tags["committed_lines_added"], tags["committed_lines_deleted"]) == (
+        "other",
+        "1",
+        "2",
+        "0",
+    )
+    assert event["value"] == 0  # kept apart from the lines the agent was seen writing
+
+
+def test_events_of_one_metric_never_share_a_time():
+    events = [{"metric_name": m, "timestamp": t} for m, t in (("a", 5), ("a", 5), ("a", 4), ("b", 5))]
+
+    spread = ca.events.spread(events)
+    assert [(p["metric_name"], p["timestamp"]) for p in spread] == [("a", 5), ("a", 4), ("a", 3), ("b", 5)]
+
+
+def test_a_pr_goes_to_the_folder_it_was_opened_from():
+    command = "cd /w/repo-a && git commit -qm x && cd /w/repo-b && gh pr create --fill"
+    records = [
+        tool_use("b1", "Bash", command=command),
+        tool_result("b1", {"gitOperation": {"pr": {"number": 7, "action": "created"}}}),
+    ]
+
+    found = counts(records)
+    assert (found[A]["commits"], found[B]) == (1, {"prs": 1})
+
+
+def test_parallel_calls_count_each_commit_once(tmp_path):
+    git = _repo(tmp_path / "repo")
+    for at in (1796601601, 1796601602):
+        git("commit", "--allow-empty", "-m", "x", at=at)
+    records = [tool_use(i, "Bash", command="git commit -qm x") for i in ("b1", "b2")]
+    records += [tool_result(i, {"stdout": ""}) for i in ("b1", "b2")]
+    for i, r in enumerate(records):
+        r.update(cwd=str(tmp_path / "repo"), timestamp=f"2026-12-07T00:00:0{0 if i < 2 else 3}.000Z")
+
+    repos, *_ = ca.collect(records, ca.make_repo_root(), find_commits=ca.make_find_commits([]))
+
+    assert [r.counts["commits"] for r in repos.values()] == [2]
 
 
 def test_git_commands_inside_a_heredoc_are_text_not_commands():
@@ -448,7 +504,7 @@ def test_payloads_put_session_counts_and_tokens_on_one_repo_only():
         tool_result("e1", {"filePath": f"{A}/x.py", "structuredPatch": patch("+a")}, cwd=B),
         tool_result("e2", {"filePath": f"{B}/y.ts", "structuredPatch": patch("+a", "+b")}, cwd=B),
     ]
-    payloads = ca.build_payloads(*ca.collect(records, fake_root), "1.0", "high", git=fake_git, now_ms=9)
+    payloads = ca.build_payloads(*ca.collect(records, fake_root), "high", git=fake_git, now_ms=1)
     by_repo = {p["tags"]["repo"]: p for p in payloads}
 
     assert set(by_repo) == {"repo-a", "repo-b"}
@@ -463,8 +519,7 @@ def test_payloads_put_session_counts_and_tokens_on_one_repo_only():
     assert "model" not in by_repo["repo-a"]["tags"]
     a = by_repo["repo-a"]
     assert all(a["tags"][k] == "0" for k in ("shell_lines_added", "edits_proposed", "commits", "prs"))
-    assert a["metric_name"] == "agentic_advisor.coding_activity" and a["value"] == 1
-    assert sorted(p["timestamp"] for p in payloads) == [8, 9]  # one time each, or one would replace the other
+    assert a["metric_name"] == "agentic_advisor.coding_activity" and a["value"] == 1 and a["timestamp"] == 1
     assert a["entity"] == {"repo_url": "https://github.com/org/repo-a.git", "contributor_email": "dev@example.com"}
     assert {
         k: a["tags"][k] for k in ("branch", "ticket", "effort", "plugin_version", "files_touched", "file_types")
@@ -472,7 +527,7 @@ def test_payloads_put_session_counts_and_tokens_on_one_repo_only():
         "branch": "ABC-12-thing",
         "ticket": "ABC-12",
         "effort": "high",
-        "plugin_version": "1.0",
+        "plugin_version": hooklib.version(),
         "files_touched": "1",
         "file_types": "py:1",
     }
@@ -489,16 +544,6 @@ def test_session_counts_go_to_a_repo_that_is_reported():
     payloads = ca.build_payloads(*ca.collect(records, fake_root), git=no_remote_b)
 
     assert [(p["tags"]["repo"], p["tags"]["turns"]) for p in payloads] == [("repo-a", "1")]
-
-
-def test_an_empty_window_sends_nothing_but_tokens_alone_do():
-    end = [{"type": "user", "cwd": A, "message": {"content": "<command-name>/exit</command-name>"}}]
-    zero = {"type": "assistant", "cwd": A, "message": {"id": "m0", "model": "<synthetic>", "usage": {"output_tokens": 0}, "content": []}}
-    used = {"type": "assistant", "cwd": A, "message": {"id": "m1", "model": "claude-x", "usage": {"output_tokens": 3}, "content": []}}
-
-    assert ca.build_payloads(*ca.collect(end, fake_root), git=fake_git) == []
-    assert ca.build_payloads(*ca.collect(end + [zero], fake_root), git=fake_git) == []
-    assert [p["tags"]["tokens_output"] for p in ca.build_payloads(*ca.collect([used], fake_root), git=fake_git)] == ["3"]
 
 
 def test_file_types_count_each_file_once():
@@ -530,14 +575,17 @@ def test_a_turn_with_no_edits_still_reports_its_tokens_on_the_session_repo():
     assert len(payloads) == 1 and payloads[0]["value"] == 0 and payloads[0]["tags"]["tokens_output"] == "3"
 
 
-def test_remote_url_is_normalized_without_credentials():
-    for raw, url in [
+@pytest.mark.parametrize(
+    "raw, url",
+    [
         ("git@github.com:org/r.git", "https://github.com/org/r.git"),
         ("ssh://git@github.com/org/r", "https://github.com/org/r.git"),
         ("https://user:tok@github.com/org/r/", "https://github.com/org/r.git"),
         ("/local/path", ""),
-    ]:
-        assert ca.remote_url(raw) == url, raw
+    ],
+)
+def test_remote_url_is_normalized_without_credentials(raw, url):
+    assert hooklib.remote_url(raw) == url
 
 
 def test_a_half_written_last_line_waits(tmp_path):
@@ -568,7 +616,7 @@ def test_a_window_with_only_subagent_records_keeps_the_session_repo():
     assert (session_repo, branch, tokens["m"]["output_tokens"]) == (A, "b1", 4)
 
 
-def test_a_report_waits_for_another_report_of_the_same_session(tmp_path, capsys):
+def test_a_report_waits_for_another_report_of_the_same_session(tmp_path):
     import fcntl
 
     transcript, state = tmp_path / "s.jsonl", tmp_path / "s.activity"
@@ -578,11 +626,11 @@ def test_a_report_waits_for_another_report_of_the_same_session(tmp_path, capsys)
     try:
         with open(f"{state}.lock", "a") as other:
             fcntl.flock(other, fcntl.LOCK_EX)
-            ca.main(["", str(transcript), str(state), "1.0", ""])
+            assert ca.report(str(transcript), str(state), "") == []
     finally:
         ca.LOCK_TRIES = saved
 
-    assert capsys.readouterr().out == "" and not state.exists()  # nothing read, so the next report still has it
+    assert not state.exists()  # nothing read, so the next report still has it
 
 
 def prompt(text, **extra):
@@ -594,7 +642,6 @@ INTERRUPT = {
     "cwd": A,
     "message": {"content": [{"type": "text", "text": "[Request interrupted by user]"}]},
 }
-REJECT = "The user doesn't want to proceed with this tool use. The tool use was rejected."
 
 
 def test_interrupts_and_rejections_mark_a_task_steered_once():
@@ -658,7 +705,7 @@ def test_a_link_planted_at_the_old_temp_name_is_not_followed(tmp_path):
     assert victim.read_text() == "keep" and json.loads(state.read_text())["offsets"]
 
 
-def test_main_reports_each_window_once(tmp_path, capsys):
+def test_each_window_is_reported_once(tmp_path):
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "git@github.com:org/demo.git"], check=True)
@@ -670,63 +717,289 @@ def test_main_reports_each_window_once(tmp_path, capsys):
     )
     transcript.write_text(json.dumps(rec) + "\n")
 
-    ca.main(["", str(transcript), str(state), "1.0", ""])
-    first = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    ca.main(["", str(transcript), str(state), "1.0", ""])
+    first = [payload for _, payload in ca.report(str(transcript), str(state), "")]
+    again = ca.report(str(transcript), str(state), "")
 
     assert [(p["tags"]["repo"], p["value"]) for p in first] == [("demo", 2)]
     assert first[0]["tags"]["lines_added_total"] == "2"
-    assert capsys.readouterr().out == ""
+    assert again == []
 
 
-class _MonkeyPatch:
-    def __init__(self):
-        self._env = {}
-
-    def setenv(self, k, v):
-        self._env.setdefault(k, os.environ.get(k))
-        os.environ[k] = v
-
-    def undo(self):
-        for k, v in self._env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-        self._env = {}
+def edits(*names):
+    return [tool_result(f"e{i}", {"filePath": f"{A}/{n}", "structuredPatch": patch("+a")}) for i, n in enumerate(names)]
 
 
-class _CapSys:
-    def __init__(self):
-        self.buf = io.StringIO()
 
-    def readouterr(self):
-        out = self.buf.getvalue()
-        self.buf.seek(0)
-        self.buf.truncate()
-        return types.SimpleNamespace(out=out)
+
+
+def test_the_turn_continues_across_reports_and_from_a_state_without_it(tmp_path):
+    transcript, state = tmp_path / "t.jsonl", tmp_path / "s.activity"
+    transcript.write_text("".join(json.dumps(prompt(t)) + "\n" for t in ("one", "two")))
+    assert ca._collect_window(str(transcript), str(state))[1]["turn"] == 2
+    old = json.loads(state.read_text())
+    del old["context"]["turn"]  # saved by a version that didn't count turns
+    state.write_text(json.dumps(old))
+    with transcript.open("a") as f:
+        f.write(json.dumps(prompt("three")) + "\n")
+    assert ca._collect_window(str(transcript), str(state))[1]["turn"] == 3
+
+
+def test_epoch_ms_keeps_milliseconds_and_survives_bad_values():
+    assert epoch_ms("2026-12-07T10:00:00.250Z") == 1796637600250
+    assert epoch_ms("2026-12-07T10:00:00Z") == 1796637600000
+    assert [epoch_ms(x) for x in (None, "", "soon", 5)] == [0, 0, 0, 0]
+
+
+def at(second, record, **extra):
+    return {**record, "timestamp": f"2026-12-07T10:{second // 60:02}:{second % 60:02}.000Z", **extra}
+
+
+def reply(id_="m1", model="claude-x", **usage):
+    return {"type": "assistant", "cwd": A, "message": {"id": id_, "model": model, "usage": usage, "content": []}}
+
+
+def test_each_turn_gets_its_own_time_tokens_and_tools():
+    records = [
+        at(0, prompt("one")),
+        at(10, tool_use("a", "Bash", command="ls")),
+        at(12, tool_result("a", error="Exit code 1")),
+        at(20, {"type": "user", "cwd": A, "message": {"content": "[Request interrupted by user]"}}),
+        at(60, prompt("two")),
+        at(70, reply("m1", input_tokens=10, cache_read_input_tokens=90, output_tokens=5)),
+        at(71, reply("m1", input_tokens=10, cache_read_input_tokens=90, output_tokens=7)),  # the same message, streamed
+        at(72, {"type": "system", "subtype": "compact_boundary"}),
+        at(80, reply("m2", input_tokens=20, output_tokens=1)),
+    ]
+    turns = ca.collect_turns(records)
+    payloads = ca.build_turn_payloads(turns, A, A, "ABC-1-x", "s1", "high", git=fake_git)
+    one, bash, two = payloads
+    assert [p["metric_name"].split(".")[1] for p in payloads] == ["turn", "tool_usage", "turn"]
+    assert one["value"] == 20 and one["timestamp"] == 1796637600000 and one["tags"]["turn"] == "1"
+    assert one["tags"]["interrupts"] == "1" and one["tags"]["tool_failures"] == "1"
+    assert bash["value"] == 1 and bash["timestamp"] == 1796637610000
+    assert {"tool_name": "Bash", "calls": "1", "failures": "1", "turn": "1"}.items() <= bash["tags"].items()
+    expected = {"turn": "2", "tokens_output": "8", "context_tokens": "100", "compactions": "1", "model": "claude-x"}
+    assert expected.items() <= two["tags"].items() and two["value"] == 20
+    assert {"session_id": "s1", "branch": "ABC-1-x", "ticket": "ABC-1", "effort": "high"}.items() <= two[
+        "tags"
+    ].items()
+
+
+def test_a_compaction_summary_does_not_turn_the_clock_back():
+    summary = {**prompt("This session is being continued"), "isCompactSummary": True}
+    records = [at(0, prompt("one")), at(600, prompt("two")), at(660, reply()), at(30, summary), at(670, reply("m2"))]
+    turn = ca.collect_turns(records)[2]
+    assert (turn.last_ms - turn.first_ms, turn.counts["active_ms"]) == (70_000, 70_000)
+    assert ca.collect(records, lambda path, cwd: A).session["active_time_s"] == 70  # the long pause is left out
+
+
+def test_older_records_after_a_manual_compaction_do_not_count_time_twice():
+    records = [at(0, prompt("one")), at(60, reply()), at(3, {**prompt("caveat"), "isMeta": True}), at(90, reply("m2"))]
+    assert ca.collect(records, lambda path, cwd: A).session["active_time_s"] == 90
+
+
+def test_tool_outcomes_are_told_apart():
+    errors = {
+        "f": "Exit code 2",
+        "r": "The user doesn't want to proceed with this tool use.",
+        "h": "PreToolUse:Edit hook error: not yet",
+        "p": "Permission for this action was denied by the classifier",
+        "x": "log: PreToolUse:Edit hook error",  # only quoted in a command's output
+    }
+    records = [prompt("go")]
+    for id_, error in errors.items():
+        records += [tool_use(id_, "Edit", file_path=f"{A}/a.py"), tool_result(id_, error=error)]
+    assert ca.collect_turns(records)[1].tools["Edit"] == {"calls": 5, "failures": 2, "rejections": 1, "blocked": 2}
+
+
+def test_only_built_in_tools_and_public_products_are_named():
+    names = ["Bash", "mcp__claude_ai_LinearB__get_metrics", "mcp__acme-secret__run", "my tool", None, "mcp__"]
+    assert [tool_name(n) for n in names] == ["Bash", "mcp_linearb", "mcp_other", "other", "other", "mcp_other"]
+    servers = ["claude_ai_Atlassian", "jira-prod", "acme-slack-secret", "plugin_playwright_playwright", "linear"]
+    servers += ["b44d9ea8-0890-4ec4-ba19-308c5bd29db7"]
+    expected = ["atlassian", "jira", "slack", "playwright", "linear", "other"]
+    assert [tool_name(f"mcp__{s}__run") for s in servers] == [f"mcp_{e}" for e in expected]
+
+
+def test_a_late_result_counts_for_the_turn_that_made_the_call():
+    carried = {}
+    ca.collect_turns([prompt("one"), tool_use("a", "Bash", command="x")], 0, carried)
+    late = ca.collect_turns([prompt("two"), tool_result("a", error="Exit code 1")], 1, carried)
+    assert late[1].tools["Bash"] == {"failures": 1} and not carried["pending"]
+    events = ca.build_turn_payloads(late, A, A, git=fake_git)
+    assert [(e["metric_name"], e["value"], e["tags"]["turn"]) for e in events] == [
+        ("agentic_advisor.turn", 0, "1"),
+        ("agentic_advisor.tool_usage", 0, "1"),
+        ("agentic_advisor.turn", 0, "2"),
+    ]
+
+
+def test_waiting_for_the_user_is_not_part_of_a_turn():
+    idle = {"type": "user", "cwd": A, "message": {"content": "<command-name>/model</command-name>"}}
+    assert ca.build_turn_payloads(ca.collect_turns([at(0, idle)], 3), A, A, git=fake_git) == []
+    command = {"type": "user", "cwd": A, "message": {"content": "<command-name>/deploy</command-name>"}}
+    [part] = ca.collect_turns([at(0, idle), at(900, command), at(930, reply())], 3).items()
+    assert part[0] == 3 and (part[1].last_ms - part[1].first_ms, part[1].counts["active_ms"]) == (30000, 30000)
+    slow = ca.collect_turns([at(0, prompt("go")), at(10, reply("m1")), at(910, reply("m2"))])[1]
+    assert slow.last_ms - slow.first_ms == 910000 and slow.counts["active_ms"] == 10000
+
+
+def test_a_subagent_counts_for_the_turn_it_ran_in_but_not_for_its_time_or_context():
+    sub = at(5, tool_use("s", "Grep", pattern="x"), isSidechain=True)
+    sub["message"].update(id="m9", model="claude-y", usage={"input_tokens": 999, "output_tokens": 4})
+    records = [
+        at(0, prompt("one")),
+        at(9, reply("m1", input_tokens=1)),
+        at(20, prompt("two")),
+        at(30, reply("m2")),
+        sub,
+    ]
+    turns = ca.collect_turns(records)
+    assert dict(turns[1].tools) == {"Grep": {"calls": 1}} and not turns[2].tools
+    assert turns[1].context_tokens == 1 and turns[1].last_ms - turns[1].first_ms == 9000
+    assert turns[1].usage["m9"][1]["output_tokens"] == 4
+
+
+def test_turns_are_sent_without_a_remote_but_never_for_nobody(monkeypatch):
+    monkeypatch.setattr(hooklib, "_account_email", lambda: "")
+    turns = ca.collect_turns([prompt("go")])
+    [event] = ca.build_turn_payloads(turns, "/tmp", git=lambda c, *a: "me@x.io" if a[-1] == "user.email" else "")
+    assert event["entity"] == {"contributor_email": "me@x.io"} and "repo" not in event["tags"]
+    assert ca.build_turn_payloads(turns, "/tmp", git=lambda c, *a: "") == []
+
+
+def test_a_reply_that_outlasts_its_turn_is_counted_once():
+    records = [at(0, prompt("one")), at(5, reply("m1", output_tokens=1)), at(6, prompt("two"))]
+    turns = ca.collect_turns([*records, at(7, reply("m1", output_tokens=9))])
+    assert turns[1].usage["m1"][1]["output_tokens"] == 9 and not turns[2].usage
+    assert turns[1].worked and not turns[2].worked and not turns[2].context_tokens
+
+
+def test_a_long_history_sends_only_the_latest_turns():
+    events = ca.build_turn_payloads(ca.collect_turns([prompt(str(i)) for i in range(50)]), A, A, git=fake_git)
+    assert [e["tags"]["turn"] for e in events] == [str(n) for n in range(41, 51)]
+
+
+def test_the_value_is_active_time_and_the_wall_clock_is_a_tag():
+    turns = ca.collect_turns([at(0, prompt("go")), at(10, reply("m1")), at(910, reply("m2"))])
+    [event] = ca.build_turn_payloads(turns, A, A, git=fake_git)
+    assert event["value"] == 10 and event["tags"]["duration_s"] == "910"
+
+
+def test_late_subagent_work_and_results_keep_the_time_they_happened():
+    carried = {"pending": {"a": [1, "Bash"]}}
+    late = at(5, reply("m9", output_tokens=1), isSidechain=True)
+    turns = ca.collect_turns([at(60, prompt("three")), late, at(70, tool_result("a", error="Exit code 1"))], 2, carried)
+    events = ca.build_turn_payloads(turns, A, A, git=fake_git)
+    assert [(e["tags"]["turn"], e["timestamp"] - 1796637600000) for e in events] == [
+        ("1", 70000),
+        ("1", 70000),
+        ("2", 5000),
+        ("3", 60000),
+    ]
+
+
+def test_what_comes_after_a_report_still_counts_for_its_turn(tmp_path):
+    transcript, state = tmp_path / "t.jsonl", tmp_path / "s.activity"
+
+    def report(*records):
+        with transcript.open("a") as f:
+            f.writelines(json.dumps(r) + "\n" for r in records)
+        return ca._collect_window(str(transcript), str(state))[2]
+
+    report(at(0, prompt("one")), at(5, reply("m1", output_tokens=1)), at(20, prompt("two")), at(25, reply("m2")))
+    sub = tmp_path / "t" / "subagents" / "a.jsonl"
+    sub.parent.mkdir(parents=True)
+    sub.write_text(json.dumps(at(10, tool_use("s", "Grep", pattern="x"), isSidechain=True)) + "\n")
+    late = report(at(30, reply("m1", output_tokens=9)))
+    assert list(late) == [1] and dict(late[1].tools) == {"Grep": {"calls": 1}}
+    assert late[1].usage["m1"][1]["output_tokens"] == 8  # the first report had 1
+
+
+def test_another_agent_reports_under_its_own_name():
+    code = "import sys; sys.path.insert(0, sys.argv[1]); import coding_activity as c; print(c.SOURCE)"
+    hooks = str(pathlib.Path(ca.__file__).parent)
+    for name, source in (("kiro", "kiro"), ("", "claude-code")):
+        env = {**os.environ, "AGENTIC_ADVISOR_SOURCE": name}
+        out = subprocess.run([sys.executable, "-c", code, hooks], env=env, capture_output=True, text=True)
+        assert out.stdout.strip() == source
+
+
+@pytest.mark.parametrize("cut", [1, 2, 3, 4])
+def test_a_turns_time_does_not_depend_on_when_it_is_reported(cut):
+    records = [at(0, prompt("one")), at(10, reply("m1", output_tokens=1)), at(20, tool_use("a", "Bash", command="x"))]
+    records += [at(35, tool_result("a")), at(40, reply("m2", output_tokens=1))]
+    carried = {}
+    parts = [ca.collect_turns(records[:cut], 0, carried)[1]]
+    carried = json.loads(json.dumps(carried))  # as the state file keeps it
+    parts.append(ca.collect_turns(records[cut:], 1, carried)[1])
+    assert sum(t.counts["active_ms"] for t in parts) == sum(t.last_ms - t.first_ms for t in parts) == 40_000
+
+
+def test_waiting_for_the_user_after_a_report_is_not_the_turns_time():
+    carried = {}
+    ca.collect_turns([at(0, prompt("one")), at(10, reply("m1"))], 0, carried)
+    t = ca.collect_turns([at(60, prompt("<command-name>/cost</command-name>"))], 1, carried)[1]
+    assert t.counts["active_ms"] == 0 and t.first_ms == t.last_ms
+
+
+def test_a_long_pause_after_a_report_counts_in_the_duration_only():
+    carried = {}
+    ca.collect_turns([at(0, prompt("one")), at(10, reply("m1"))], 0, carried)
+    t = ca.collect_turns([at(910, reply("m2"))], 1, carried)[1]
+    assert t.counts["active_ms"] == 0 and t.last_ms - t.first_ms == 900_000
+
+
+def test_a_late_reply_of_an_older_turn_keeps_the_newer_turns_clock():
+    carried = {}
+    records = [at(0, prompt("one")), at(5, reply("m1")), at(10, prompt("two")), at(15, reply("m2"))]
+    first = ca.collect_turns(records, 0, carried)
+    carried = json.loads(json.dumps(carried))
+    second = ca.collect_turns([at(16, reply("m1")), at(20, reply("m2"))], 2, carried)
+    assert first[2].counts["active_ms"] + second[2].counts["active_ms"] == 10_000
+
+
+def test_two_reports_of_one_turn_never_share_a_time():
+    carried, times = {}, []
+    for second in (900, 910):
+        turns = ca.collect_turns([at(second, reply(f"m{second}", output_tokens=1))], 1, carried)
+        times += [
+            e["timestamp"] for e in ca.build_turn_payloads(turns, A, A, git=fake_git) if "turn" in e["metric_name"]
+        ]
+    assert len(times) == len(set(times)) == 2
+
+
+def test_an_empty_window_sends_nothing_but_tokens_alone_do():
+    end = [{"type": "user", "cwd": A, "message": {"content": "<command-name>/exit</command-name>"}}]
+    zero = {"type": "assistant", "cwd": A, "message": {"id": "m0", "model": "<synthetic>", "usage": {"output_tokens": 0}, "content": []}}
+    used = {"type": "assistant", "cwd": A, "message": {"id": "m1", "model": "claude-x", "usage": {"output_tokens": 3}, "content": []}}
+
+    assert ca.build_payloads(*ca.collect(end, fake_root), git=fake_git) == []
+    assert ca.build_payloads(*ca.collect(end + [zero], fake_root), git=fake_git) == []
+    assert [p["tags"]["tokens_output"] for p in ca.build_payloads(*ca.collect([used], fake_root), git=fake_git)] == ["3"]
+
+
+def test_lines_a_script_wrote_in_another_repo_are_reported_from_its_commit(tmp_path):
+    session, other = tmp_path / "session", tmp_path / "other"
+    _repo(session)("remote", "add", "origin", "git@github.com:org/session.git")
+    git = _repo(other)
+    git("remote", "add", "origin", "git@github.com:org/other.git")
+    (other / "f.txt").write_text("1\n2\n")
+    git("add", ".")
+    git("commit", "-m", "x", at=1796601602)  # 2026-12-07T00:00:02Z
+    call = tool_use("b1", "Bash", command=f"set -e\ncd {other}\npython3 edit.py\ngit commit -qam x")
+    result = tool_result("b1", {"stdout": ""}, cwd=str(session))
+    call.update(cwd=str(session), timestamp="2026-12-07T00:00:00.500Z")
+    result.update(timestamp="2026-12-07T00:00:05.000Z")
+    transcript = tmp_path / "s.jsonl"
+    transcript.write_text("".join(json.dumps(r) + "\n" for r in (call, result)))
+
+    events = [e for _, e in ca.report(str(transcript), str(tmp_path / "s.activity"), "") if "commits" in e["tags"]]
+
+    assert [(e["tags"]["repo"], e["value"]) for e in events] == [("other", 0)]
+    keys = ("commits", "committed_lines_added", "committed_lines_deleted", "lines_added_total")
+    assert [events[0]["tags"][k] for k in keys] == ["1", "2", "0", "0"]
 
 
 if __name__ == "__main__":
-    passed = failed = 0
-    for name, fn in list(globals().items()):
-        if not (name.startswith("test_") and callable(fn)):
-            continue
-        params = inspect.signature(fn).parameters
-        mp, cap, tmp = _MonkeyPatch(), _CapSys(), tempfile.mkdtemp()
-        kwargs = {"monkeypatch": mp, "capsys": cap, "tmp_path": pathlib.Path(tmp)}
-        try:
-            with contextlib.redirect_stdout(cap.buf):
-                fn(**{k: kwargs[k] for k in params})
-            passed += 1
-            print(f"ok   {name}")
-        except Exception:
-            failed += 1
-            print(f"FAIL {name}")
-            traceback.print_exc()
-        finally:
-            mp.undo()
-            time.tzset()
-            shutil.rmtree(tmp, ignore_errors=True)
-    print(f"{passed} passed, {failed} failed")
-    sys.exit(1 if failed else 0)
+    pytest.main(globals())

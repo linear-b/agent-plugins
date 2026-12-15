@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.11.0] - 2026-12-15
+
+### Changed
+
+- The hooks are now written in Python and need **Python 3.9 or newer** as `python3`. Without it they do nothing and `report.log` says so; native Windows isn't supported. What you see is the same: the nudges, holds, verdict notices and settings didn't change, and events sent before the upgrade aren't sent again. `jq` is now needed only by the skill and the Kiro installer.
+- A decision's time is when its verdict was printed, and a coding activity event's time is when the work happened, not when the report ran.
+- Kiro: run `kiro/install.sh` again to update. The hook commands and the `git-facts.sh` command you already approved stay the same.
+
+### Added
+
+- Decision events carry `session_id`, `turn`, `decision_id` (the grade call behind the verdict) and `event_uuid`, so they can be joined with the other events.
+- `agentic_advisor.skill_usage`: one event per run of the skill, also when it ends without a grade. An ungraded run is sent after the next prompt or at the session's end, as it may still be graded. A slash command ends the previous run.
+- `agentic_advisor.advisor_context`: what LinearB answered to each grade call, or why there was no answer. An answer that arrives after a report goes out with the next one. On Kiro it's sent even when the skill never runs.
+- Observability mode only: `agentic_advisor.turn`, one event per prompt with its active time, tokens and tool outcomes, and `agentic_advisor.tool_usage`, one per tool per turn. A turn's time doesn't depend on when the report runs.
+- `report.log` says when an event couldn't be sent.
+
+### Fixed
+
+- Coding activity: a commit goes to the right repo in more commands: with an apostrophe in a shell comment, `git --git-dir`/`--work-tree`, an escaped path after `git -C`, a `cd` after `popd`, nested subshells, or a commit folder that is deleted later.
+- Coding activity: a call that a hook, a permission rule or the user stopped claims no commit made meanwhile, and a failed commit in a command that also pushed isn't counted.
+- Two repos graded at the same moment are both recorded: their events get distinct times.
+- Coding activity: active time is right after a conversation is compacted.
+- The token is masked if a server's error response repeats it, so it can't reach `report.log`.
+
 ## [1.10.0] - 2026-12-15
 
 ### Added

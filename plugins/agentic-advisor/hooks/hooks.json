@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/agentic-advisor-trigger.sh"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/run.sh trigger"
           }
         ]
       }
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/agentic-advisor-trigger.sh"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/run.sh trigger"
           }
         ]
       }
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/agentic-advisor-trigger.sh"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/run.sh trigger"
           }
         ]
       }
@@ -37,11 +37,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/agentic-advisor-report.sh"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/run.sh report"
           },
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/agentic-advisor-activity.sh"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/run.sh coding_activity"
           }
         ]
       }
@@ -51,11 +51,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/agentic-advisor-report.sh"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/run.sh report"
           },
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/agentic-advisor-activity.sh"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/run.sh coding_activity"
           }
         ]
       }
