@@ -114,10 +114,19 @@ def test_shell_edits_count_but_a_checkout_does_not():
 
 
 def test_git_options_and_env_vars_do_not_hide_a_tree_command():
-    for cmd in ("git --no-pager stash pop", "git -c core.pager=cat -C x stash pop", "GIT_PAGER=cat git stash pop"):
+    for cmd in ("git --no-pager stash pop", "git -c core.pager=cat -C x stash pop", "GIT_PAGER=cat git stash pop",
+                "git --git-dir /x stash pop", 'GIT_SEQUENCE_EDITOR="sed -i x" git rebase -i'):  # fmt: skip
         assert ca.GIT_TREE_OP.search(cmd), cmd
     for cmd in ("git --no-pager diff", "git log --grep checkout", "echo git stash pop"):
         assert not ca.GIT_TREE_OP.search(cmd), cmd
+    assert ca.GIT_COMMIT.search('git -c user.name="A B" commit -m x')
+
+
+def test_many_git_options_do_not_slow_the_match():
+    start = time.monotonic()
+    for option in ("--ab ", "-C ", "-c -C ", "--ab=x ", "--git-dir "):
+        assert not ca.GIT_TREE_OP.search("git " + option * 200 + "x")
+    assert time.monotonic() - start < 1
 
 
 def test_commits_and_created_prs():

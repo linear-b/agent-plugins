@@ -236,6 +236,58 @@ check "shell edits: the user's and the edit tool's own lines aren't counted as s
 teardown
 
 shell_setup
+mkdir -p "$REPO/vendor"; seq 500 > "$REPO/vendor/big.txt"; sleep 0.1
+sh_run "echo vendor/ > .gitignore"
+sh_run "git add -f vendor/big.txt"
+sh_run "git rm -q --cached vendor/big.txt"
+sh_run "rm .gitignore"
+check "shell edits: files that git starts or stops ignoring or tracking don't count" shell_total 1 1
+teardown
+
+shell_setup
+seq 100 > "$REPO/src/old.txt"; git -C "$REPO" add src/old.txt; git -C "$REPO" commit -q -m old
+sh_run "git mv src/old.txt 'src/né w.txt'"
+sh_run "mv 'src/né w.txt' src/last.txt; echo 101 >> src/last.txt"
+check "shell edits: a moved file counts only the lines edited in it" shell_total 1 0
+teardown
+
+shell_setup
+git -C "$REPO" config filter.lfs.clean "printf 'pointer\n' #"
+echo '*.csv filter=lfs' > "$REPO/.gitattributes"; seq 100 > "$REPO/data.csv"; touch -t 202001010000 "$REPO/data.csv"; git -C "$REPO" add .; git -C "$REPO" commit -q -m lfs
+sh_run "echo 101 >> data.csv; echo d >> src/app.py"
+sh_run "cd \"\$PWD/src\" && printf '1\n2\n3\n' >> app.py"
+check "shell edits: an LFS file is skipped, and a cd to a variable still counts" shell_total 4 0
+teardown
+
+shell_setup
+git init -q "$T/lib"; echo x > "$T/lib/a.py"; git -C "$T/lib" add .; git -C "$T/lib" -c user.name=dev commit -q -m lib
+git -C "$REPO" -c protocol.file.allow=always submodule --quiet add "$T/lib" sub; git -C "$REPO" commit -q -m sub
+touch -t 202001010000 "$REPO/sub/a.py"
+git -C "$REPO" config core.splitIndex true; echo x > "$REPO/src/untracked.py"
+git_files() { find "$REPO/.git" -type f -exec cksum {} + | LC_ALL=C sort; }
+before="$(git_files)"
+run trigger PreToolUse "$(shell_payload 'echo d >> src/app.py')"
+git_dir_untouched() { [ -f "$KD/$SID.shell.pending" ] && [ "$(git_files)" = "$before" ]; }
+check "shell edits: a snapshot changes nothing in .git, split index and submodules included" git_dir_untouched
+teardown
+
+shell_setup
+bad_name() { shell_total 3 0; }
+sh_run "echo d >> src/app.py; printf '1\n2\n' > \$'src/\\xff.py'"
+if compgen -G "$REPO/src/*.py" | LC_ALL=C grep -q "$(printf '\377')"; then   # macOS refuses such a name
+  check "shell edits: a file name that isn't UTF-8 doesn't stop the report" bad_name
+fi
+teardown
+
+shell_setup
+LINEARB_TELEMETRY=0 run trigger PreToolUse "$(shell_payload 'echo d >> src/app.py')"
+opted_out() { [ "$rc" -eq 0 ] && ! compgen -G "$KD/$SID.shell*" >/dev/null; }
+check "shell edits: no snapshot with LINEARB_TELEMETRY=0" opted_out
+LINEARB_AGENTIC_ADVISOR_ENABLED=false run trigger PreToolUse "$(shell_payload 'echo d >> src/app.py')"
+check "shell edits: no snapshot with the advisor turned off" opted_out
+teardown
+
+shell_setup
 unset LINEARB_AGENTIC_ADVISOR_MODES
 run trigger PreToolUse "$(shell_payload 'echo d >> src/app.py')"
 no_snapshot() { [ "$rc" -eq 0 ] && ! compgen -G "$KD/$SID.shell*" >/dev/null; }

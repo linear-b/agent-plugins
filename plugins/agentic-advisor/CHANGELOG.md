@@ -7,7 +7,7 @@
 - Kiro: the installed skill no longer tells the model to call the grade endpoint itself in phase 2; it grades the files from `git-facts.sh` counts as the Kiro signals section says.
 - Kiro: when a held edit's file history can't be read, the hook reports the signals as unavailable (MEDIUM) instead of sending a repo-only call whose grade looked like the file's.
 - Kiro: a held edit's grade call keeps the task's ticket and `decision_id` from the prompt, in any repo, and every new prompt grades its files again instead of reusing the previous task's file grades.
-- Kiro: coding activity counts lines changed by shell commands (`sed`, `perl`, heredocs), by comparing the repo's files right before and after each command. They were reported as 0.
+- Kiro: coding activity counts lines changed by shell commands (`sed`, `perl`, heredocs), by comparing the repo's files right before and after each command. They were reported as 0. A moved file counts only the lines edited in it; Git LFS files aren't counted.
 - Coding activity: a window with no turn, tool call, edit or token use (often at `SessionEnd`) no longer sends an all-zero event.
 - Coding activity: files rewritten by `git --no-pager stash pop` and other git commands with leading options or env vars aren't counted as written lines.
 

@@ -26,7 +26,12 @@ INTERRUPTED = "[Request interrupted by user"  # Esc mid-turn; Claude Code record
 # Files a checkout, stash or merge rewrites are not the agent's writing.
 # `git` only where a command starts, so the word inside a quoted script or string doesn't match.
 # Env vars before it and options before the subcommand (`GIT_PAGER=cat git --no-pager -C x stash pop`) are skipped.
-_GIT = r"(?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*git\s+(?:(?:-[cC]\s+\S+|--?[\w-]+(?:=\S+)?)\s+)*"
+_VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s"'])+"""
+_WITH_VALUE = r"(?:-[cC]|--git-dir|--work-tree|--namespace)\s"  # each option matches one way only, or this backtracks
+_GIT = (
+    rf"(?:^|[;&|(\n])\s*(?:\w+=(?:{_VALUE})?\s+)*git\s+"
+    rf"(?:(?:{_WITH_VALUE}\s*{_VALUE}|(?!{_WITH_VALUE})-[\w-]+(?:={_VALUE})?)\s+)*"
+)
 GIT_TREE_OP = re.compile(
     _GIT + r"(?:checkout|switch|stash|pull|merge|rebase|reset|restore|"
     r"cherry-pick|revert|am|apply|worktree)\b",

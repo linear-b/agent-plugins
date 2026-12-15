@@ -57,6 +57,9 @@ shs="$dir/$sid.shell"
 [ -n "${LINEARB_AGENTIC_ADVISOR_MODES:-}" ] || LINEARB_AGENTIC_ADVISOR_MODES="$(cat "$here/modes" 2>/dev/null)"
 shell_edits() { # $1 = mark|settle
   case ",$(printf '%s' "$LINEARB_AGENTIC_ADVISOR_MODES" | tr '[:upper:]' '[:lower:]' | tr -d ' ')," in *,observability,*|*,all,*) ;; *) return 0 ;; esac
+  # The report's off switches: nothing to count for a report that won't be sent.
+  case "$(printf '%s' "${LINEARB_AGENTIC_ADVISOR_ENABLED:-1}" | tr '[:upper:]' '[:lower:]')" in 0|false|off|no) return 0 ;; esac
+  case "$(printf '%s' "${LINEARB_TELEMETRY:-1}" | tr '[:upper:]' '[:lower:]')" in 0|false|off|no) return 0 ;; esac
   [ -n "$out" ] && safe_file "$shs.pending" && safe_file "$shs.off" && [ ! -L "$shs.d" ] || return 0
   python3 -I "$here/shell_edits.py" "$1" "$shs" <<<"$input" >/dev/null 2>&1
 }
