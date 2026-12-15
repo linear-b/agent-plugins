@@ -182,7 +182,9 @@ def test_the_folder_a_command_commits_in():
         ('cd "$PWD" && git commit -m x', A),
         ('cd /w && cd "$PWD/repo-b" && git commit -m x', B),
         ("cd /w/my\\ repo && git commit -m x", "/w/my repo"),
-        ('cd "$(git rev-parse --show-toplevel)" && gh pr create --fill', f"{A}/."),
+        ('cd "$(git rev-parse --show-toplevel)" && gh pr create --fill', A),
+        ('R=$(git rev-parse --show-toplevel); cd /w/repo-b && git push; cd "$R" && gh pr create --fill', A),
+        ("cd /w/repo-a && GH_TOKEN=x gh pr create --fill && cd /w/repo-b", A),
         ('for r in a b; do git -C "/w/$r" commit -m x; done', ""),
         ("cd /w/repo-b\ngh pr create --fill", B),
         ('R=/w; W="$R/repo-b"\ncd "$W" && git commit -m x', B),
@@ -309,6 +311,12 @@ def test_git_decides_which_repo_got_the_commit():
 
 def test_a_commit_counts_even_when_the_command_fails_after_it(tmp_path):
     assert _commit_calls(tmp_path, ["git commit -qm x && make test"], "a", error="exit 1") == {"a": (1, 1)}
+
+
+def test_a_commit_made_while_a_call_was_turned_down_is_not_the_agents():
+    for error in (REJECT, "PreToolUse:Bash hook error: not now"):
+        with tempfile.TemporaryDirectory() as tmp:
+            assert _commit_calls(pathlib.Path(tmp), ["git commit -qm x"], "a", error=error) == {}, error
 
 
 def test_folders_that_do_not_exist_do_not_crowd_out_real_ones(tmp_path):

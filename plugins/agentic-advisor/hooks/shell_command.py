@@ -10,7 +10,8 @@ WORD = r"""(?:"[^"]*"|'[^']*'|\\.|[^\s;&|()"'\\])+"""  # a VALUE that ends where
 WITH_VALUE = r"(?:-[cC]|--git-dir|--work-tree|--namespace)\s"  # each option matches one way only, or this backtracks
 OPTION = rf"(?:{WITH_VALUE}\s*{VALUE}|(?!{WITH_VALUE})-[\w-]+(?:={VALUE})?)\s+"
 # Env vars before git and options before the subcommand (`GIT_PAGER=cat git --no-pager -C x stash pop`) are skipped.
-GIT = START + rf"(?:\w+=(?:{VALUE})?\s+)*git\s+(?:{OPTION})*"
+ENV = rf"(?:\w+=(?:{VALUE})?\s+)*"
+GIT = START + ENV + rf"git\s+(?:{OPTION})*"
 
 
 class ShellCommand:
@@ -23,7 +24,7 @@ class ShellCommand:
     )
     # Claude Code tags a commit from git's output, so a quiet `git commit -q` needs this fallback.
     COMMIT = re.compile(GIT + r"commit\b(?![^;&|\n]*--dry-run)")
-    PR_CREATE = re.compile(START + r"gh\s+pr\s+create\b")
+    PR_CREATE = re.compile(START + ENV + r"gh\s+pr\s+create\b")
     CD = re.compile(START + rf"(?:cd|pushd)[ \t]+({WORD})")
     GIT_C = re.compile(rf"\s-C\s+({WORD})")
     OTHER_REPO = re.compile(r"\s(?:-R|--repo)\b")
@@ -33,7 +34,7 @@ class ShellCommand:
 
     def __init__(self, text, cwd=""):
         self.code = self.HEREDOC.sub(r"\1", text)  # a heredoc's body is text being written, not commands that run
-        self.code = self.code.replace("$(git rev-parse --show-toplevel)", ".")  # the same repo, so the same credit
+        self.code = self.code.replace("$(git rev-parse --show-toplevel)", "$PWD")  # the same repo, so the same credit
         self.cwd = cwd
         self.commit = self.COMMIT.search(self.code)
 

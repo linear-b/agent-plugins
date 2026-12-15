@@ -247,6 +247,8 @@ def collect(records, repo_root, calls=None, context=None, find_commits=lambda re
             settled.append((call, not x.get("is_error")))
             repo = call.get("repo", "")
             text = _text(x.get("content")) if x.get("is_error") else ""
+            if HOOK_BLOCKED in text or any(s in text for s in REJECTED):
+                call["commit"] = False  # it never ran, so a commit made meanwhile is someone else's
             if any(s in text for s in REJECTED):
                 session["tool_rejections"] += 1
                 steered = True
