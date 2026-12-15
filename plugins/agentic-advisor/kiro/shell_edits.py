@@ -12,7 +12,8 @@ import shutil
 import subprocess
 import time
 
-from kiro_transcript import command_hash
+from kiro_transcript import command_hash, edit_ends
+from transcript import epoch_ms
 
 BUDGET_S = 2  # for all of one run's git calls; a repo that needs more is skipped for the session
 LEADING_CD = re.compile(r"""^\s*cd\s+((?:"[^"]*"|'[^']*'|[^\s"'])+)\s*(?:&&|;|\n)""")
@@ -99,23 +100,37 @@ def note_edit(state, path):
         f.write(json.dumps([os.path.realpath(path), time.time_ns()]) + "\n")
 
 
-def _edited(state, unwritten=False):
-    """The files noted since the last command. `unwritten`: only those whose edit hasn't reached the disk yet."""
+def _notes(state):
+    """The noted edits -> {file: [time of each]}."""
+    out = {}
     try:
         with open(state + ".edited", encoding="utf-8") as f:
-            notes = [json.loads(line) for line in f]
+            for path, at in map(json.loads, f):
+                out.setdefault(path, []).append(at)
     except (OSError, ValueError):
-        return []
-    return [path for path, at in notes if not (unwritten and os.path.exists(path) and os.stat(path).st_mtime_ns >= at)]
+        pass
+    return out
 
 
-def mark(state, payload, edited):
+def _running(state, source, folder):
+    """The noted edits still to land: not written to the file yet, and not ended (failed, rejected) in Kiro's log."""
+    notes = {path: times for path, times in _notes(state).items()
+             if not os.path.exists(path) or os.stat(path).st_mtime_ns < times[-1]}  # fmt: skip
+    ended = edit_ends(source) if notes else []
+    for path, times in list(notes.items()):
+        ends = [at for p, at in ended if os.path.realpath(os.path.join(folder, p)) == path]
+        if sum(epoch_ms(at) >= times[0] // 10**6 for at in ends) >= len(times):
+            del notes[path]
+    return notes
+
+
+def mark(state, payload):
     work, at = state + ".d", time.time_ns()
     os.makedirs(os.path.join(work, "objects"), mode=0o700)
     key, cwd = _command(payload)
     repo = Repo(cwd, work)
     with open(state + ".pending", "w") as f:
-        json.dump({"key": key, "cwd": cwd, "at": at, "tree": repo.tree(), "edited": edited}, f)
+        json.dump({"key": key, "cwd": cwd, "at": at, "tree": repo.tree()}, f)
 
 
 def settle(state, payload):
@@ -124,7 +139,7 @@ def settle(state, payload):
     if before["key"] != _command(payload)[0]:
         return False  # another command's: keep the snapshot for its own settle
     repo = Repo(before["cwd"], state + ".d")
-    edited = {*before["edited"], *_edited(state)}
+    edited = _notes(state)
     changes = [c for c in repo.changes(before["tree"], repo.tree()) if not _only_tracking(repo, c, before["at"])
                and os.path.realpath(os.path.join(repo.root, c[1])) not in edited]  # fmt: skip
     lfs = repo.lfs([path for _, path, _, _ in changes]) if changes else ()
@@ -138,24 +153,27 @@ def settle(state, payload):
         os.replace(out + ".tmp", out)
 
 
-def clear(state):
+def clear(state, running=None):
+    """`running`: the noted edits to keep."""
     shutil.rmtree(state + ".d", ignore_errors=True)
     for suffix in (".pending", ".edited"):
         try:
             os.unlink(state + suffix)
         except OSError:
             pass
+    if running:
+        with open(state + ".edited", "w", encoding="utf-8") as f:
+            f.writelines(json.dumps([path, at]) + "\n" for path, times in running.items() for at in times)
 
 
-def record(action, state, payload):
+def record(action, state, payload, source):
     """Snapshots the repo, or counts what changed since. A failure only loses this command's counts."""
-    edited = []
+    folder = payload.get("cwd") or "."
     if action == "mark":  # one left by a command that never ran or was interrupted
-        edited = _edited(state, unwritten=True)
-        clear(state)
+        clear(state, _running(state, source, folder))
     try:
         if not os.path.exists(state + ".off"):
-            kept = mark(state, payload, edited) if action == "mark" else settle(state, payload)
+            kept = (mark if action == "mark" else settle)(state, payload)
             ok = action == "mark" or kept is False
         else:
             ok = False
@@ -165,4 +183,4 @@ def record(action, state, payload):
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
         ok = False
     if not ok:
-        clear(state)
+        clear(state, _running(state, source, folder))

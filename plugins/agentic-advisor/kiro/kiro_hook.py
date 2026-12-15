@@ -115,7 +115,7 @@ class Adapter:
         if action == "edit":
             path = as_dict(self.payload.get("tool_input")).get("file_path")
             return shell_edits.note_edit(state, os.path.join(self.folder, str(path))) if path else None
-        shell_edits.record(action, state, self.data)
+        shell_edits.record(action, state, self.data, self.session.source)
 
     def claude_payload(self):
         """The payload Claude Code would send: its tool names, file_path, and the rebuilt transcript."""

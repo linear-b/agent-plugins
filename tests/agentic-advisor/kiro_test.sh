@@ -263,6 +263,22 @@ sh_run "echo d >> src/app.py"
 check "shell edits: a command's own lines in a file edited earlier still count" shell_total 1 0
 teardown
 
+shell_setup
+run trigger PreToolUse "$(edit src/app.py)"   # this edit fails, so the agent uses the shell
+AT="$(date -u +%Y-%m-%dT%H:%M:%S.999Z)"; add_call f1 str_replace "$REPO/src/app.py"
+add '{"type":"tool_result","toolCallId":"f1","success":false,"content":"String not found"}'; unset AT
+sh_run "printf 'd\ne\n' >> src/app.py"
+check "shell edits: a command's lines count in a file whose edit failed before it" shell_total 2 0
+teardown
+
+shell_setup
+run trigger PreToolUse "$(shell_payload 'echo one')"
+run trigger PreToolUse "$(edit src/app.py)"   # still running when the first command ends
+run trigger PostToolUse "$(shell_payload 'echo one')"
+sh_run "printf 'a\nB\nc\n' > src/app.py; echo x > src/n.py"
+check "shell edits: an edit that outlasts one command isn't counted in the next" shell_total 1 0
+teardown
+
 # The IDE: no filePath on the result, a full path in the snapshot link, and one final copy for edits run together.
 setup
 add_skill; add_say "$LOW"

@@ -231,6 +231,24 @@ def _sources(session_dir):
     return ["messages.jsonl"] + [os.path.join("sub-executions", n) for n in names]
 
 
+def edit_ends(source):
+    """[(path, time)] of each edit that ended, well or not, in the main session and its subagents."""
+    paths, ends, folder = {}, {}, os.path.dirname(source)
+    for name in _sources(folder):
+        for raw in _new_lines(os.path.join(folder, name), 0)[0]:
+            try:
+                rec = json.loads(raw)
+                p = rec["payload"]
+                kind, tid, args = p.get("type"), p.get("toolCallId"), p.get("args")
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+            if kind == "tool_call" and TOOLS.get(p.get("toolName")) in ("Edit", "Write") and isinstance(args, dict):
+                paths[tid] = str(args.get("path") or args.get("file_path") or "")
+            elif kind == "tool_result" or (kind == "interaction_resolved" and p.get("selectedOption") in REJECT):
+                ends[tid] = rec.get("timestamp")
+    return [(paths[tid], at) for tid, at in ends.items() if paths.get(tid)]
+
+
 def _load_state(path, out, session_dir):
     try:
         with open(path) as f:
