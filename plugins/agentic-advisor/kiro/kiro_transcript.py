@@ -1,4 +1,4 @@
-"""Kiro CLI (V3) session -> Claude Code transcript, so this plugin's Claude scripts read it unchanged.
+"""Kiro CLI (V3) or IDE session -> Claude Code transcript, so this plugin's Claude scripts read it unchanged.
 Kiro hooks pass no transcript; its session folder has messages.jsonl plus before/after file snapshots.
 
 Usage: kiro_transcript.py <messages.jsonl> <out.jsonl> [--patches]
@@ -57,7 +57,7 @@ def _input(name, args):
     return {"file_path": args.get("path") or args.get("file_path") or ""}
 
 
-def _snapshot(session_dir, uri, missing=None):
+def _snapshot(session_dir, uri, missing=None, roots=()):
     """kiro-snapshot-v2://<session>:<id>/?originalPath=<path> -> that file's lines (`missing` if absent)."""
     if not uri:
         return None
@@ -67,6 +67,8 @@ def _snapshot(session_dir, uri, missing=None):
     for part in unquote(u.query).split("&"):
         if part.startswith("originalPath="):
             rel = unquote(part[len("originalPath=") :])
+    # The IDE can give the full path: its copy is stored under the one inside the workspace.
+    rel = next((rel[len(r) + 1 :] for r in roots if rel.startswith(r + "/")), rel)
     if not snap or not rel or os.path.isabs(rel) or ".." in rel.split("/") or "/" in snap or snap == "..":
         return None
     path = os.path.join(session_dir, "snapshots", snap, rel)
@@ -79,13 +81,32 @@ def _snapshot(session_dir, uri, missing=None):
         return None
 
 
-def _patch(session_dir, meta, args):
+def _checkpoint(payload):
+    return (((payload.get("_meta") or {}).get("kiro") or {}).get("checkpoint")) or {}
+
+
+def _next_originals(lines):
+    """Edits Kiro ran together on one file share its final copy -> {an edit's id: the next one's "before" copy}."""
+    last, out = {}, {}
+    for raw in lines:
+        try:
+            p = json.loads(raw)["payload"]
+            cp = _checkpoint(p) if p.get("type") == "tool_result" and p.get("success") else {}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if cp.get("modified") and cp.get("original"):
+            if cp["modified"] in last:
+                out[last[cp["modified"]]] = cp["original"]
+            last[cp["modified"]] = p.get("toolCallId")
+    return out
+
+
+def _patch(session_dir, cp, args, roots=()):
     """The edit's +/- lines: Kiro's before/after snapshots, else the edit's own old/new text."""
-    cp = (((meta or {}).get("kiro") or {}).get("checkpoint")) or {}
     before = after = None
     if cp.get("original") != cp.get("modified"):  # a whole-file write can record one copy for both
         # No "before" copy: the edit created the file. No "after" copy: fall back to the edit's text.
-        before, after = _snapshot(session_dir, cp.get("original"), []), _snapshot(session_dir, cp.get("modified"))
+        before, after = _snapshot(session_dir, cp.get("original"), [], roots), _snapshot(session_dir, cp.get("modified"), None, roots)
     if before is None or after is None:
         before = str(args.get("oldStr") or "").splitlines()
         after = str(args.get("newStr") or args.get("text") or args.get("content") or "").splitlines()
@@ -121,12 +142,14 @@ def _shell_edits(prefix, command, used):
     return []
 
 
-def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False, after="", shell="", used=None):
+def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False, after="", shell="", used=None, roots=()):
     """Kiro records -> Claude records. `calls` and `done` carry tool calls across runs (updated in place).
     `sidechain` marks a subagent's records, as Claude Code does, so they count edits but not turns or time.
     `after` skips records up to that timestamp (already written before Kiro rewrote the file).
-    `shell`: the path prefix of shell_edits.py's line counts; the ones read are added to `used`."""
+    `shell`: the path prefix of shell_edits.py's line counts; the ones read are added to `used`.
+    `roots`: the workspace folders."""
     used = [] if used is None else used
+    following = _next_originals(lines) if patches else {}
     for raw in lines:
         try:
             rec = json.loads(raw)
@@ -180,10 +203,14 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
                 files = _shell_edits(shell, str(args.get("command") or ""), used)
                 if files:
                     out["toolUseResult"] = {"bashEditDiff": {"files": files}}
-            if ok and patches and name in ("Edit", "Write") and p.get("filePath"):
+            path = p.get("filePath") or args.get("path") or args.get("file_path")  # the IDE's result has no filePath
+            if ok and patches and name in ("Edit", "Write") and path:
+                cp = _checkpoint(p)
+                if cp.get("original") != cp.get("modified"):  # not a whole-file write with one copy for both
+                    cp = {**cp, "modified": following.get(tid) or cp.get("modified")}
                 out["toolUseResult"] = {
-                    "filePath": p["filePath"],
-                    "structuredPatch": [{"lines": _patch(session_dir, p.get("_meta"), args)}],
+                    "filePath": path,
+                    "structuredPatch": [{"lines": _patch(session_dir, cp, args, roots)}],
                 }
             yield out
         elif kind == "turn_end" and p.get("stopReason") == "cancelled":
@@ -203,6 +230,26 @@ def _sources(session_dir):
     except OSError:
         names = []
     return ["messages.jsonl"] + [os.path.join("sub-executions", n) for n in names]
+
+
+def edit_ends(source):
+    """([(path, time)] of each edit that ended, well or not, in the main session and its subagents; the last turn's end)."""
+    paths, ends, turn_end, folder = {}, {}, "", os.path.dirname(source)
+    for name in _sources(folder):
+        for raw in _new_lines(os.path.join(folder, name), 0)[0]:
+            try:
+                rec = json.loads(raw)
+                p = rec["payload"]
+                kind, tid, args = p.get("type"), p.get("toolCallId"), p.get("args")
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+            if kind == "tool_call" and TOOLS.get(p.get("toolName")) in ("Edit", "Write") and isinstance(args, dict):
+                paths[tid] = str(args.get("path") or args.get("file_path") or "")
+            elif kind == "tool_result" or (kind == "interaction_resolved" and p.get("selectedOption") in REJECT):
+                ends[tid] = rec.get("timestamp")
+            elif kind == "turn_end" and name == "messages.jsonl":
+                turn_end = rec.get("timestamp") or turn_end
+    return [(paths[tid], at) for tid, at in ends.items() if paths.get(tid)], turn_end
 
 
 def _load_state(path, out, session_dir):
@@ -247,7 +294,8 @@ def main(argv):
             info = json.load(f)
     except (OSError, ValueError):
         info = {}
-    cwd = ((info.get("workspacePaths") or info.get("rootPaths") or [""])[0]) if isinstance(info, dict) else ""
+    folders = (info.get("workspacePaths") or info.get("rootPaths") or [""]) if isinstance(info, dict) else [""]
+    cwd, roots = folders[0], [str(f).rstrip("/") for f in folders if f]
     with open(out + ".lock", "a") as lock:
         for _ in range(LOCK_TRIES):
             try:
@@ -267,7 +315,7 @@ def main(argv):
             lines, offsets[name] = _new_lines(os.path.join(session_dir, name), start)
             records = convert(lines, session_dir, cwd, os.path.basename(session_dir), patches, calls, done,
                               branch, sidechain=name != "messages.jsonl", after=last.get(name, "") if start == 0 else "",
-                              shell=shell, used=used)
+                              shell=shell, used=used, roots=roots)
             for raw in reversed(lines):  # newest timestamp read from this file, for a later rewrite
                 try:
                     last[name] = max(last.get(name, ""), str(json.loads(raw).get("timestamp") or ""))
