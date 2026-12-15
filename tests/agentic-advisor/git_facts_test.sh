@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# git-facts.sh: per-file counts and shares from a throwaway repo, and a shallow clone is never complete.
+# git_facts.py: per-file counts and shares from a throwaway repo, and a shallow clone is never complete.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-FACTS="$ROOT/plugins/agentic-advisor/skills/agentic-advisor/git-facts.sh"
+facts() { python3 -EsB "$ROOT/plugins/agentic-advisor/skills/agentic-advisor/git_facts.py" "$@"; }
 
 pass=0; fail=0
 check() {
@@ -20,7 +20,7 @@ echo 10 >> "$R/a.txt"; commit Dev Dev@Example.com "extend a"
 sed -i.bak '1,3d' "$R/a.txt" && rm "$R/a.txt.bak"; commit Owner owner@example.com "bugfix: trim a"
 git -C "$R" config user.email dev@example.com
 
-out="$("$FACTS" "$R" a.txt new.txt)"
+out="$(facts "$R" a.txt new.txt)"
 f() { jq -r "$1" <<<"$out"; }
 check "full clone is complete"            [ "$(f .complete)" = true ]
 check "commits counted"                   [ "$(f '.files[0].commits')" = 3 ]
@@ -34,28 +34,30 @@ no_identities() { ! grep -qE 'Owner|Dev|example\.com' <<<"$out"; }   # the autho
 check "no names or emails in the output"  no_identities
 
 git clone -q --depth 1 "file://$R" "$T/shallow"
-check "shallow clone is never complete"   [ "$("$FACTS" "$T/shallow" a.txt | jq -r .complete)" = false ]
+check "shallow clone is never complete"   [ "$(facts "$T/shallow" a.txt | jq -r .complete)" = false ]
 
 git -C "$R" config --unset user.email
-check "no identity: familiarity unknown"  [ "$("$FACTS" "$R" a.txt | jq -c '.files[0] | [.my_share, .my_last_commit_weeks]')" = '[null,null]' ]
+check "no identity: familiarity unknown"  [ "$(facts "$R" a.txt | jq -c '.files[0] | [.my_share, .my_last_commit_weeks]')" = '[null,null]' ]
 
 git -C "$R" config user.email dev@example.com
 git -C "$R" mv a.txt b.txt; commit Owner owner@example.com "move a"
-check "history follows a rename"          [ "$("$FACTS" "$R" b.txt | jq -c '.files[0] | [.commits, .deleted_90d]')" = '[4,3]' ]
+check "history follows a rename"          [ "$(facts "$R" b.txt | jq -c '.files[0] | [.commits, .deleted_90d]')" = '[4,3]' ]
 
 printf 'Dev <dev@example.com> <dev@personal.example>\n' > "$R/.mailmap"
 git -C "$R" config user.email dev@personal.example
-check "identity goes through .mailmap"    [ "$("$FACTS" "$R" b.txt | jq -r '.files[0].my_share')" = 0.143 ]
+check "identity goes through .mailmap"    [ "$(facts "$R" b.txt | jq -r '.files[0].my_share')" = 0.143 ]
 printf 'Dev <dev@example.com> Laptop Dev <dev@personal.example>\n' > "$R/.mailmap"; git -C "$R" config user.name "Laptop Dev"
-check "a name-qualified .mailmap entry"    [ "$("$FACTS" "$R" b.txt | jq -r '.files[0].my_share')" = 0.143 ]
+check "a name-qualified .mailmap entry"    [ "$(facts "$R" b.txt | jq -r '.files[0].my_share')" = 0.143 ]
 git -C "$R" config --unset user.name; rm "$R/.mailmap"
 
+no_usage() { ! facts 2>/dev/null; }
 mkdir -p "$R/[id]" "$R/i"; echo x > "$R/[id]/p.ts"; echo y > "$R/i/p.ts"; commit Owner owner@example.com "pages"
 echo z >> "$R/i/p.ts"; commit Owner owner@example.com "fix: i"
-check "a path with [brackets] is literal" [ "$("$FACTS" "$R" '[id]/p.ts' | jq -c '.files[0] | [.commits, .fix_commits_90d]')" = '[1,0]' ]
-check "no arguments is a usage error"     bash -c "! \"$FACTS\" 2>/dev/null"
+check "a path with [brackets] is literal" [ "$(facts "$R" '[id]/p.ts' | jq -c '.files[0] | [.commits, .fix_commits_90d]')" = '[1,0]' ]
+check "no arguments is a usage error"     no_usage
 git init -q "$T/unborn"
-check "a failed history read is an error" bash -c "! \"$FACTS\" \"$T/unborn\" a.txt 2>/dev/null | grep -q ."
+no_unborn() { ! facts "$T/unborn" a.txt 2>/dev/null | grep -q .; }
+check "a failed history read is an error" no_unborn
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

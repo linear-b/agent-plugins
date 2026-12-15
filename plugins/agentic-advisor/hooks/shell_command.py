@@ -5,7 +5,7 @@ import re
 
 # Only where a command starts, so a word inside a quoted script or string doesn't match.
 START = r"(?:^|[;&|(\n])[^\S\n]*(?:(?:then|do|else|\{)\s+)?"
-VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s"';&|])+"""
+VALUE = r"""(?:"[^"]*"|'[^']*'|\\.|[^\s"';&|\\])+"""
 WORD = r"""(?:"[^"]*"|'[^']*'|\\.|[^\s;&|()"'\\])+"""  # a VALUE that also ends at a parenthesis
 WITH_VALUE = r"(?:-[cC]|--git-dir|--work-tree|--namespace)\s"  # each option matches one way only, or this backtracks
 OPTION = rf"(?:{WITH_VALUE}\s*{VALUE}|(?!{WITH_VALUE})-[\w-]+(?:={VALUE})?)\s+"
@@ -26,7 +26,9 @@ class ShellCommand:
     COMMIT = re.compile(GIT + r"commit\b(?![^;&|\n]*--dry-run)")
     PR_CREATE = re.compile(START + ENV + r"gh\s+pr\s+create\b")
     CD = re.compile(START + rf"(?:(?:cd|pushd)[ \t]+({WORD})|popd\b)")
-    QUOTED = re.compile(r"""\\.|"(?:[^"\\]|\\.)*"|'[^']*'""", re.S)
+    # Comments too: they run nothing, and an apostrophe in one opens no quote.
+    QUOTED = re.compile(r"""\\.|(?<![^\s;&|(])\#[^\n]*|"(?:[^"\\]|\\.)*"|'[^']*'""", re.S)
+    OTHER_GIT_DIR = re.compile(r"\s--(?:git-dir|work-tree)\b")
     GIT_C = re.compile(rf"\s-C\s+({WORD})")
     OTHER_REPO = re.compile(r"\s(?:-R|--repo)\b")
     SUBSHELL = re.compile(r"\([^()]*\)")
@@ -52,6 +54,8 @@ class ShellCommand:
         """The folder it commits in, "" when unknown. Without a commit: where it ends up."""
         before = self._before(self.commit)
         steps = self._cds(before)
+        if self.commit and self.OTHER_GIT_DIR.search(self.commit.group()):
+            return ""
         if self.commit:
             steps += self.GIT_C.findall(self.commit.group())
         return self._resolve(steps, before)
@@ -69,19 +73,23 @@ class ShellCommand:
     def possible_commit_dirs(self):
         """Every folder it may have committed in. Git then tells which of them got a commit."""
         steps, own = (found[: self.MAX_DIRS] for found in (self._cds(self.code), self.GIT_C.findall(self.code)))
-        dirs = [self.cwd, self.commit_dir] + [self._resolve(steps[: i + 1], self.code) for i in range(len(steps))]
+        commit_dir = self.commit_dir
+        dirs = [self.cwd, commit_dir] + [self._resolve(steps[: i + 1], self.code) for i in range(len(steps))]
         starts = [d for d in dict.fromkeys(dirs) if d]  # `(cd b && …); (cd c && …)`: c is next to b, not in it
         dirs += [self._resolve([step], self.code, d) for step in steps + own for d in starts]
-        return list(dict.fromkeys(d for d in dirs if os.path.isdir(d)))[: self.MAX_DIRS]
+        return list(dict.fromkeys(d for d in dirs if d and (d == commit_dir or os.path.isdir(d))))[: self.MAX_DIRS]
 
     def _cds(self, code):
-        """Where each `cd` goes, without those in quoted text. A `popd` goes back, like `cd -`."""
+        """Where each `cd` goes, without those in quoted text or comments. A `popd` goes back, like `cd -`."""
         quoted = {i for q in self.QUOTED.finditer(code) for i in range(*q.span())}
         return [m[1] or "-" for m in self.CD.finditer(code) if m.start() not in quoted]
 
     def _before(self, match):
         """The code before this match, without closed subshells: their `cd` is over."""
-        return self.SUBSHELL.sub("", self.code[: match.start()] if match else self.code)
+        code, closed = self.code[: match.start()] if match else self.code, 1
+        while closed:  # from the inside out
+            code, closed = self.SUBSHELL.subn("", code)
+        return code
 
     def _resolve(self, steps, code, folder=None):
         """The folder after these `cd` steps, or "" when one can't be known from the command's text."""
@@ -96,7 +104,8 @@ class ShellCommand:
         for name, value in self.ASSIGNMENT.findall(code):
             env[name] = fill(value)
         for step in map(fill, steps):  # lazy, so each step sees the PWD the one before it left
-            if step == "-" or "$" in step or "`" in step:
-                return ""
-            folder = env["PWD"] = os.path.join(folder, os.path.expanduser(step))
+            step = os.path.expanduser(step)
+            known = step != "-" and "$" not in step and "`" not in step and (folder or os.path.isabs(step))
+            folder = os.path.join(folder, step) if known else ""  # unknown until a `cd` to a full path
+            env["PWD"] = folder or "$PWD"
         return folder

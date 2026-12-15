@@ -5,7 +5,8 @@ set -uo pipefail
 unset LINEARB_AGENTIC_ADVISOR_ENABLED   # a user's own off switch would silence every hook under test
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-REPORT="$ROOT/plugins/agentic-advisor/hooks/agentic-advisor-report.sh"
+RUN="$ROOT/plugins/agentic-advisor/hooks/run.sh"
+export LINEARB_API_URL="http://127.0.0.1:9"   # nothing listens there, should a test ever reach the real curl
 
 pass=0; fail=0
 check() {
@@ -20,17 +21,12 @@ W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/bin"
 cat > "$W/bin/curl" <<'STUB'
 #!/usr/bin/env bash
-w=0; o=""; while [ $# -gt 0 ]; do case "$1" in -w) w=1; shift ;; -o) o="$2"; shift ;; esac; shift; done
+w=0; d=""; while [ $# -gt 0 ]; do case "$1" in -w) w=1; shift ;; --data-binary) d="${2#@}"; shift ;; esac; shift; done
 cat >/dev/null
-if [ -n "$o" ] && [ "$o" != /dev/null ]; then
-  printf '%s' "${STUB_BODY:-}" > "$o"
-  # Record the modes of the response file and the redirected stderr file.
-  if [ -n "${STUB_PERMS:-}" ]; then
-    for x in "$o" "${o%.out}.err"; do stat -c %a "$x" 2>/dev/null || stat -f %Lp "$x"; done > "$STUB_PERMS"
-  fi
-fi
+if [ -n "${STUB_PERMS:-}" ]; then { stat -c %a "$d" 2>/dev/null || stat -f %Lp "$d"; } >> "$STUB_PERMS"; fi
+printf '%s' "${STUB_BODY:-}"
 if [ -n "${STUB_ERR:-}" ]; then printf '%s\n' "$STUB_ERR" >&2; fi
-[ "$w" = 1 ] && printf '%s' "${STUB_CODE:-200}"
+[ "$w" = 1 ] && printf '\n%s' "${STUB_CODE:-200}"
 exit "${STUB_RC:-0}"
 STUB
 chmod +x "$W/bin/curl"
@@ -39,7 +35,7 @@ git init -q "$REPO"
 git -C "$REPO" config user.email secret.person@example.com
 git -C "$REPO" remote add origin git@github.com:acme/widgets.git
 TRANSCRIPT="$W/transcript.jsonl"
-line() { jq -nc --arg t "$1" --argjson c "$2" --argjson o "$3" '{timestamp:$t,message:{role:"assistant",model:"m",content:$c,usage:{output_tokens:$o}}}'; }
+line() { jq -nc --arg t "$1" --argjson c "$2" --argjson o "$3" '{type:"assistant",timestamp:$t,message:{role:"assistant",model:"m",content:$c,usage:{output_tokens:$o}}}'; }
 {
   line 2026-10-11T10:00:00.000Z '[{"type":"tool_use","name":"Skill","input":{"skill":"agentic-advisor"}}]' 50
   line 2026-10-11T10:00:30.000Z '[{"type":"text","text":"> LinearB: widgets — HIGH effort (rework 8%) — careful."}]' 400
@@ -52,11 +48,11 @@ run() {
   mkdir -p "$h"
   printf '{"hook_event_name":"%s","session_id":"s-%s","transcript_path":"%s","cwd":"%s"}' \
     "$ev" "$(basename "$h")" "$TRANSCRIPT" "$REPO" \
-  | env -u LINEARB_API_TOKEN -u LINEARB_DEBUG -u LINEARB_TELEMETRY -u LB_PLUGIN_REPORT_METRICS_TOKEN \
+  | env -u LINEARB_API_TOKEN -u LINEARB_DEBUG -u LINEARB_TELEMETRY \
       HOME="$h" XDG_CACHE_HOME="$h/.cache" XDG_CONFIG_HOME="$h" GIT_CONFIG_NOSYSTEM=1 PATH="$W/bin:$PATH" \
-      "$@" bash "$REPORT" 2>"$h/stderr"
+      "$@" bash "$RUN" report 2>"$h/stderr"
   for _ in $(seq 20); do grep -q 'HTTP' "$h/.cache/agentic-advisor/report.log" 2>/dev/null && break; [ "$ev" = Stop ] || break; sleep 0.2; done
-  sleep 0.5   # detached post() writes its line after the hook returns
+  sleep 0.5   # the detached send writes its line after the hook returns
 }
 LOG() { cat "$1/.cache/agentic-advisor/report.log" 2>/dev/null; }
 has() { LOG "$1" | grep -qF -- "$2"; }
@@ -71,13 +67,13 @@ for v in 0 off false; do
 done
 
 H="$W/neterr"; run "$H" Stop LINEARB_API_TOKEN=test-token STUB_CODE=000 STUB_RC=6 "STUB_ERR=curl: (6) Could not resolve host: public-api.linearb.io"
-check "network error: curl exit and reason logged" has "$H" "HTTP 000 to https://public-api.linearb.io (curl exit 6: curl: (6) Could not resolve host"
+check "network error: curl exit and reason logged" has "$H" "HTTP 000 to $LINEARB_API_URL (curl exit 6: curl: (6) Could not resolve host"
 
 H="$W/reject"; run "$H" Stop LINEARB_API_TOKEN=test-token STUB_CODE=422 'STUB_BODY={"error":"bad contributor_email someone@corp.com"}'
-check "4xx: server reason logged" has "$H" 'HTTP 422 to https://public-api.linearb.io (response: {"error":"bad contributor_email <email>"})'
+check "4xx: server reason logged" has "$H" "HTTP 422 to $LINEARB_API_URL (response: {\"error\":\"bad contributor_email <email>\"})"
 check "4xx: email in the response redacted" bash -c "! grep -q 'someone@corp.com' '$H/.cache/agentic-advisor/report.log'"
 H="$W/perms"; (umask 022; run "$H" Stop LINEARB_API_TOKEN=test-token "STUB_PERMS=$W/perms.txt")
-check "curl response and error files are private (0600)" test "$(sort -u "$W/perms.txt" 2>/dev/null)" = 600
+check "the payload file curl reads is private (0600)" test "$(sort -u "$W/perms.txt" 2>/dev/null)" = 600
 # An email straddling the cut point is still fully masked.
 LONG="$(printf 'x%.0s' $(seq 290))"
 H="$W/straddle"; run "$H" Stop LINEARB_API_TOKEN=test-token STUB_CODE=400 "STUB_BODY={\"e\":\"$LONG long.name@example.com\"}"
@@ -151,33 +147,35 @@ NOSKILL="$W/noskill.jsonl"; line 2026-10-11T10:00:00.000Z '[{"type":"text","text
 H="$W/noskill"; mkdir -p "$H"
 for ev in Stop SessionEnd; do
   printf '{"hook_event_name":"%s","session_id":"ns","transcript_path":"%s","cwd":"%s"}' "$ev" "$NOSKILL" "$REPO" \
-    | env -u LINEARB_DEBUG HOME="$H" XDG_CACHE_HOME="$H/.cache" PATH="$W/bin:$PATH" LINEARB_API_TOKEN=test-token bash "$REPORT" 2>/dev/null
+    | env -u LINEARB_DEBUG HOME="$H" XDG_CACHE_HOME="$H/.cache" PATH="$W/bin:$PATH" LINEARB_API_TOKEN=test-token bash "$RUN" report 2>/dev/null
   [ "$ev" = Stop ] && check "no 'skill never ran' line on Stop" bash -c "! grep -q 'skill never ran' '$H/.cache/agentic-advisor/report.log' 2>/dev/null"
 done
 check "'skill never ran' logged at SessionEnd" has "$H" "SessionEnd: skip: skill never ran in this session"
 
-# Without jq the trigger still logs why it stopped, with the plugin version (read without jq).
-NOJQ="$W/nojq"; mkdir -p "$NOJQ"
-for t in bash sed head date mkdir chmod wc mv rm tr dirname cat printf; do p="$(command -v "$t")" && ln -s "$p" "$NOJQ/$t"; done
-H="$W/nojqhome"; mkdir -p "$H"
-printf '{"hook_event_name":"UserPromptSubmit"}' | env -u LINEARB_DEBUG HOME="$H" XDG_CACHE_HOME="$H/.cache" PATH="$NOJQ" \
-  "$NOJQ/bash" "$ROOT/plugins/agentic-advisor/hooks/agentic-advisor-trigger.sh" >/dev/null 2>&1
-check "jq missing: logged with the plugin version" bash -c "grep -qE ' v[0-9]+\.[0-9]+\.[0-9]+ trigger: skip: jq not found' '$H/.cache/agentic-advisor/report.log'"
+# Without Python the hooks are off: the report hook logs why, the others stay silent.
+NOPY="$W/nopython"; mkdir -p "$NOPY"
+for t in bash date mkdir chmod dirname; do ln -s "$(command -v "$t")" "$NOPY/$t"; done
+H="$W/nopythonhome"; mkdir -p "$H"
+nopython() { printf '{}' | env -u LINEARB_DEBUG HOME="$H" XDG_CACHE_HOME="$H/.cache" PATH="$NOPY" "$NOPY/bash" "$RUN" "$1" 2>&1; }
+out="$(nopython trigger)"; rc=$?
+check "python3 missing: the trigger prints nothing and exits 0" test "$rc:$out" = 0:
+nopython report
+check "python3 missing: the report hook logs why" has "$H" "skip: python3 is missing or failed, the hooks are off"
 
 # The trigger logs its nudges too (ticket key only, never the prompt).
 H="$W/trig"; mkdir -p "$H"
 printf '{"hook_event_name":"UserPromptSubmit","session_id":"t1","cwd":"%s","prompt":"fix ABC-12 secret-words"}' "$REPO" \
-  | env -u LINEARB_DEBUG HOME="$H" XDG_CACHE_HOME="$H/.cache" bash "$ROOT/plugins/agentic-advisor/hooks/agentic-advisor-trigger.sh" >/dev/null 2>&1
+  | env -u LINEARB_DEBUG HOME="$H" XDG_CACHE_HOME="$H/.cache" bash "$RUN" trigger >/dev/null 2>&1
 check "trigger nudge logged" has "$H" "UserPromptSubmit: nudged the agent to run the skill (ticket key)"
 check "trigger never logs the ticket key" bash -c "! grep -q 'ABC-12' '$H/.cache/agentic-advisor/report.log'"
 check "trigger never logs the prompt" bash -c "! grep -q 'secret-words' '$H/.cache/agentic-advisor/report.log'"
 
 printf '{"hook_event_name":"Stop","session_id":"nohome","transcript_path":"%s","cwd":"%s"}' "$TRANSCRIPT" "$REPO" \
-  | env -u HOME -u XDG_CACHE_HOME -u LINEARB_API_TOKEN -u LB_PLUGIN_REPORT_METRICS_TOKEN  bash "$REPORT" 2>/dev/null
+  | env -u HOME -u XDG_CACHE_HOME -u LINEARB_API_TOKEN  bash "$RUN" report 2>/dev/null
 check "HOME and XDG_CACHE_HOME unset: hook still exits 0" test $? -eq 0
 
 printf '{"hook_event_name":"UserPromptSubmit","session_id":"nohome","cwd":"%s","prompt":"fix ABC-1"}' "$REPO" \
-  | env -u HOME -u XDG_CACHE_HOME bash "$ROOT/plugins/agentic-advisor/hooks/agentic-advisor-trigger.sh" >/dev/null 2>&1
+  | env -u HOME -u XDG_CACHE_HOME bash "$RUN" trigger >/dev/null 2>&1
 check "trigger with HOME and XDG_CACHE_HOME unset: exits 0" test $? -eq 0
 
 echo "$pass passed, $fail failed"

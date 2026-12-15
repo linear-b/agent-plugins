@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Coding observability tests: the collector's unit cases, then the activity hook end to end with a stubbed curl.
+# Coding observability tests: the hook modules' unit cases, then the activity hook end to end with a stubbed curl.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-ACTIVITY="$ROOT/plugins/agentic-advisor/hooks/agentic-advisor-activity.sh"
+RUN="$ROOT/plugins/agentic-advisor/hooks/run.sh"
+export LINEARB_API_URL="http://127.0.0.1:9"   # nothing listens there, should a test ever reach the real curl
 
 pass=0; fail=0
 check() {
@@ -11,7 +12,7 @@ check() {
   if "$@"; then pass=$((pass+1)); printf 'ok   %s\n' "$name"; else fail=$((fail+1)); printf 'FAIL %s\n' "$name"; fi
 }
 
-check "collector unit cases" python3 -I "$ROOT/tests/agentic-advisor/coding_activity_cases.py"
+check "collector unit cases" python3 -EsB "$ROOT/tests/agentic-advisor/coding_activity_cases.py"
 
 # Fresh sandbox per test: private cache dir, a git repo with a remote, stub curl, one Write in the transcript.
 setup() {
@@ -39,10 +40,10 @@ STUB
 }
 teardown() { rm -rf "$T"; }
 
-run() { printf '{"hook_event_name":"%s","session_id":"s1","cwd":"%s","transcript_path":"%s"}' "$1" "$REPO" "$TRANSCRIPT" | "$ACTIVITY"; rc=$?; }
+run() { printf '{"hook_event_name":"%s","session_id":"s1","cwd":"%s","transcript_path":"%s"}' "$1" "$REPO" "$TRANSCRIPT" | "$RUN" coding_activity; rc=$?; }
 ncalls() { find "$T/curl" -name 'call.*' 2>/dev/null | wc -l | tr -d ' '; }
 await_calls() { local _; for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(ncalls)" -ge "$1" ] && return; sleep 0.2; done; }
-settle() { sleep 0.5; } # a wrong POST would arrive from a detached subshell
+settle() { sleep 0.5; } # a wrong POST would arrive from a detached process
 no_calls() { [ "$rc" -eq 0 ] && [ "$(ncalls)" = 0 ]; }
 one_activity() {
   [ "$rc" -eq 0 ] && [ "$(ncalls)" = 1 ] && cat "$T/curl"/call.* | jq -e '

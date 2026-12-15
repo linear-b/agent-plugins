@@ -4,8 +4,10 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 HOOKS="$ROOT/plugins/agentic-advisor/hooks"
-TRIGGER="$HOOKS/agentic-advisor-trigger.sh"
-REPORT="$HOOKS/agentic-advisor-report.sh"
+TRIGGER=trigger
+REPORT=report
+hook() { "$HOOKS/run.sh" "$1"; }
+export LINEARB_API_URL="http://127.0.0.1:9"   # nothing listens there, should a test ever reach the real curl
 
 pass=0; fail=0
 check() {
@@ -48,26 +50,29 @@ payload() { # $1 event, $2 extra json fields
 }
 tool() { printf ',"tool_name":"%s","tool_input":{"file_path":"%s"}' "$1" "$REPO/$2"; }
 prompt() { printf ',"prompt":"%s"' "$1"; }
-run() { out="$(payload "$2" "${3:-}" | "$1")"; rc=$?; } # $1 script, $2 event, $3 extra fields
+run() { out="$(payload "$2" "${3:-}" | hook "$1")"; rc=$?; } # $1 hook, $2 event, $3 extra fields
 
 silent()  { [ "$rc" -eq 0 ] && [ -z "$out" ]; }
 nudged()  { [ "$rc" -eq 0 ] && jq -e '.hookSpecificOutput.additionalContext | contains("agentic-advisor")' <<<"$out" >/dev/null; }
 reminded() { [ "$rc" -eq 0 ] && jq -e '(.hookSpecificOutput.permissionDecision == null) and (.hookSpecificOutput.additionalContext | contains("verdict line"))' <<<"$out" >/dev/null; }
 denied()  { [ "$rc" -eq 0 ] && jq -e '.hookSpecificOutput.permissionDecision == "deny"' <<<"$out" >/dev/null; }
-add_skill()   { printf '%s\n' '{"timestamp":"2026-01-01T00:00:00Z","message":{"role":"assistant","model":"m","usage":{"output_tokens":10},"content":[{"type":"tool_use","name":"Skill","input":{"skill":"agentic-advisor:agentic-advisor"}}]}}' >> "$TRANSCRIPT"; }
-add_verdict() { printf '%s\n' '{"timestamp":"2026-01-01T00:00:05Z","message":{"role":"assistant","model":"m","usage":{"output_tokens":20},"content":[{"type":"text","text":"> LinearB: widgets — Kept effort (medium; rework 6.5%) — focused diff."}]}}' >> "$TRANSCRIPT"; }
+add_skill()   { printf '%s\n' '{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"role":"assistant","model":"m","usage":{"output_tokens":10},"content":[{"type":"tool_use","name":"Skill","input":{"skill":"agentic-advisor:agentic-advisor"}}]}}' >> "$TRANSCRIPT"; }
+add_verdict() { printf '%s\n' '{"type":"assistant","timestamp":"2026-01-01T00:00:05Z","message":{"role":"assistant","model":"m","usage":{"output_tokens":20},"content":[{"type":"text","text":"> LinearB: widgets — Kept effort (medium; rework 6.5%) — focused diff."}]}}' >> "$TRANSCRIPT"; }
 # The loaded SKILL.md lands in the transcript as a user message, example verdict line included.
 add_skill_body() { printf '%s\n' '{"type":"user","isMeta":true,"message":{"role":"user","content":[{"type":"text","text":"Example: > LinearB: api-service — HIGH effort (rework 3.4%) — small steps."}]}}' >> "$TRANSCRIPT"; }
 # The fallback: the agent reads the skill's SKILL.md instead of calling the Skill tool.
-add_skill_read() { printf '%s\n' '{"timestamp":"2026-01-01T00:00:00Z","message":{"role":"assistant","model":"m","usage":{"output_tokens":10},"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/x/plugins/agentic-advisor/skills/agentic-advisor/SKILL.md"}}]}}' >> "$TRANSCRIPT"; }
-add_skipped() { printf '%s\n' '{"message":{"role":"assistant","content":[{"type":"text","text":"> LinearB: widgets — skipped (not a code task)"}]}}' >> "$TRANSCRIPT"; }
-add_verdict_for() { printf '{"message":{"role":"assistant","content":[{"type":"text","text":"> LinearB: %s — MEDIUM effort (x) — y."}]}}\n' "$1" >> "$TRANSCRIPT"; }
-# Reporter posts from a detached subshell; wait briefly for the stub to record calls.
-ncalls() { find "$T/curl" -type f | wc -l | tr -d ' '; }
+add_skill_read() { printf '%s\n' '{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"role":"assistant","model":"m","usage":{"output_tokens":10},"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/x/plugins/agentic-advisor/skills/agentic-advisor/SKILL.md"}}]}}' >> "$TRANSCRIPT"; }
+add_skipped() { printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"> LinearB: widgets — skipped (not a code task)"}]}}' >> "$TRANSCRIPT"; }
+add_verdict_for() { printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"> LinearB: %s — MEDIUM effort (x) — y."}]}}\n' "$1" >> "$TRANSCRIPT"; }
+# Reporter posts from a detached process; wait briefly for the stub to record calls.
+# These checks are about the decisions; report_test.sh covers the other events.
+call_json() { cat "$T/curl"/call.* 2>/dev/null | jq -c 'select(.metric_name == "agentic_advisor.effort_decision")'; }
+ncalls() { call_json | wc -l | tr -d ' '; }
 await_calls() { local _; for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(ncalls)" -ge "$1" ] && return; sleep 0.2; done; }
-call_json() { cat "$T/curl"/call.* 2>/dev/null; }
 one_call()  { [ "$(ncalls)" = 1 ]; }
-no_calls()  { [ "$rc" -eq 0 ] && [ "$(ncalls)" = 0 ]; }
+no_calls()  { [ "$rc" -eq 0 ] && [ -z "$(ls "$T/curl")" ]; }
+no_decision() { [ "$rc" -eq 0 ] && [ "$(ncalls)" = 0 ]; }
+only_usage() { no_decision && cat "$T/curl"/call.* | jq -se 'length == 1 and .[0].metric_name == "agentic_advisor.skill_usage" and .[0].tags.outcome == "skipped"' >/dev/null; }
 one_decision() {
   [ "$rc" -eq 0 ] && [ "$(ncalls)" = 1 ] && call_json | jq -e '.value == 2 and .tags.effort_level == "MEDIUM" and .tags.phase == "decision" and .entity.repo_url == "https://github.com/acme/widgets.git"' >/dev/null
 }
@@ -79,8 +84,8 @@ raised_decision() {
 old_shape_decision() {
   [ "$rc" -eq 0 ] && [ "$(ncalls)" = 1 ] && call_json | jq -e '.tags.effort_level == "LOW" and (.tags | has("effort_change") | not)' >/dev/null
 }
-add_stage2() { jq -cn --arg c "printf '%s\\n' '> LinearB phase 2 — app.js: ~40 lines rewritten/90d over 3 commits — clean, standard care.'" '{message:{role:"assistant",content:[{type:"tool_use",name:"Bash",input:{command:$c}}]}}' >> "$TRANSCRIPT"; }
-add_line() { printf '{"message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' "$1" >> "$TRANSCRIPT"; }
+add_stage2() { jq -cn --arg c "printf '%s\\n' '> LinearB phase 2 — app.js: ~40 lines rewritten/90d over 3 commits — clean, standard care.'" '{type:"assistant",message:{role:"assistant",content:[{type:"tool_use",name:"Bash",input:{command:$c}}]}}' >> "$TRANSCRIPT"; }
+add_line() { printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' "$1" >> "$TRANSCRIPT"; }
 
 # --- trigger: UserPromptSubmit ---
 setup
@@ -121,7 +126,7 @@ run "$TRIGGER" PreToolUse "$(tool Edit app.js)"
 run "$TRIGGER" UserPromptSubmit "$(prompt 'fix the login bug')"
 check "trigger: no nudge in a repo already graded and worked on" silent
 REPO2="$T/repo2"; git init -q "$REPO2"
-out="$(printf '{"hook_event_name":"UserPromptSubmit","session_id":"s1","cwd":"%s","transcript_path":"%s","prompt":"fix the login bug"}' "$REPO2" "$TRANSCRIPT" | "$TRIGGER")"; rc=$?
+out="$(printf '{"hook_event_name":"UserPromptSubmit","session_id":"s1","cwd":"%s","transcript_path":"%s","prompt":"fix the login bug"}' "$REPO2" "$TRANSCRIPT" | hook "$TRIGGER")"; rc=$?
 check "trigger: a second repo still nudges after the skill ran" nudged
 teardown
 
@@ -155,7 +160,7 @@ teardown
 
 setup
 add_skill
-printf '%s\n' '{"message":{"role":"assistant","content":[{"type":"text","text":"LinearB shows the repo is calm, so I will rate this MEDIUM effort."}]}}' >> "$TRANSCRIPT"
+printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"LinearB shows the repo is calm, so I will rate this MEDIUM effort."}]}}' >> "$TRANSCRIPT"
 run "$TRIGGER" PreToolUse "$(tool Edit app.js)"
 check "trigger: a prose-only grade is held, asking for the verdict line" wants_line
 teardown
@@ -174,14 +179,14 @@ check "trigger: a fallback read without a verdict line is still held" wants_line
 teardown
 
 setup
-printf '%s\n' '{"message":{"role":"assistant","content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/x/plugins/agentic-advisor/skills/agentic-advisor/SKILL.md"}}]}}' >> "$TRANSCRIPT"
+printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/x/plugins/agentic-advisor/skills/agentic-advisor/SKILL.md"}}]}}' >> "$TRANSCRIPT"
 add_verdict
 run "$TRIGGER" PreToolUse "$(tool Edit app.js)"
 check "trigger: an Edit of SKILL.md is not a fallback read, so a source edit is still held" denied
 teardown
 
 setup
-printf '%s\n' '{"message":{"role":"assistant","content":[{"type":"tool_use","name":"Read","input":{"file_path":"/x/app.js"}},{"type":"tool_use","name":"Edit","input":{"file_path":"/x/plugins/agentic-advisor/skills/agentic-advisor/SKILL.md"}}]}}' >> "$TRANSCRIPT"
+printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Read","input":{"file_path":"/x/app.js"}},{"type":"tool_use","name":"Edit","input":{"file_path":"/x/plugins/agentic-advisor/skills/agentic-advisor/SKILL.md"}}]}}' >> "$TRANSCRIPT"
 add_verdict
 run "$TRIGGER" PreToolUse "$(tool Edit app.js)"
 check "trigger: a Read of another file batched with an Edit of SKILL.md is not a fallback read" denied
@@ -276,7 +281,7 @@ setup
 add_skill; add_skipped
 run "$REPORT" SessionEnd
 sleep 0.5 # a wrong post would arrive from a detached subshell
-check "report: a skipped (not a code task) session reports nothing" no_calls
+check "report: a skipped (not a code task) session reports only that the skill ran" only_usage
 teardown
 
 setup
@@ -290,7 +295,7 @@ teardown
 setup
 add_skill; add_verdict
 # Not run(): its $(...) would wait for the detached send, which holds the hook's stdout.
-payload Stop | CURL_DELAY=1 "$REPORT" >/dev/null; rc=$?
+payload Stop | CURL_DELAY=1 hook "$REPORT" >/dev/null; rc=$?
 check "report: Claude Code's send doesn't hold up the hook" no_calls
 await_calls 1
 check "report: ...and still arrives afterwards" one_decision
@@ -453,7 +458,7 @@ run "$REPORT" Stop; await_calls 1
 check "matrix: \n\n> LinearB: widgets — Reduced effort (max → l -> reduced/low/LOW" matrix_ok 'reduced' 'low' 'healthy' 'LOW' 1
 teardown
 setup
-add_skill; printf '%s\n' '{"message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash","input":{"command":"printf '"'"'%s\\n'"'"' '"'"'> LinearB: widgets — Raised effort (low → high; rework 9%) — careful.'"'"'"}}]}}' >> "$TRANSCRIPT"
+add_skill; printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash","input":{"command":"printf '"'"'%s\\n'"'"' '"'"'> LinearB: widgets — Raised effort (low → high; rework 9%) — careful.'"'"'"}}]}}' >> "$TRANSCRIPT"
 run "$REPORT" Stop; await_calls 1
 check "matrix: printf-form Raised line is reported" matrix_ok raised high 'rework 9%' HIGH 3
 teardown
@@ -485,7 +490,7 @@ for bad in "> LinearB: widgets — Raised effort (medium" "> LinearB: widgets �
   run "$TRIGGER" PreToolUse "$(tool Edit app.js)"
   check "matrix: incomplete verdict still holds: $bad" denied
   run "$REPORT" Stop; sleep 0.5
-  check "matrix: incomplete verdict is not reported: $bad" no_calls
+  check "matrix: incomplete verdict is not reported: $bad" no_decision
   teardown
 done
 
@@ -494,7 +499,7 @@ bash_cmd() { jq -cn --arg c "$1" --arg o "${2:-}" '{tool_name:"Bash",tool_input:
 shown() { [ "$rc" -eq 0 ] && [ "$(jq -r '.systemMessage // empty' <<<"$out")" = "$1" ]; }
 asks_printf() { jq -e '.hookSpecificOutput.permissionDecisionReason | contains("printf")' <<<"$out" >/dev/null; }
 raised_to_high() { call_json | jq -se 'any(.[]; .tags.effort_change == "raised" and .tags.target_effort == "high")' >/dev/null; }
-add_printf() { jq -cn --arg c "printf '%s\\n' '$1'" '{message:{role:"assistant",content:[{type:"tool_use",name:"Bash",input:{command:$c}}]}}' >> "$TRANSCRIPT"; }
+add_printf() { jq -cn --arg c "printf '%s\\n' '$1'" '{type:"assistant",message:{role:"assistant",content:[{type:"tool_use",name:"Bash",input:{command:$c}}]}}' >> "$TRANSCRIPT"; }
 V1='> LinearB: widgets — Raised effort (low → high; rework 11.0% NEEDS FOCUS) — smallest change, tests per field.'
 V2='> LinearB: widgets — Kept effort (high; rework 2.3%) — focused fix.'
 V3='> LinearB: widgets — Reduced effort (max -> medium; rework 2.3%) — focused fix.'

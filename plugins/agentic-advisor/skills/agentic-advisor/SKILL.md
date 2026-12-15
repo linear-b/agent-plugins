@@ -79,7 +79,7 @@ key="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
 
 ## Signal Gathering (the grade call)
 
-One call grades the repo's health (rework, unreviewed merges), the org's incidents and the ticket. **If the prompt already names the files you'll edit, run `git-facts.sh` on them (phase 2) before this call and send `$facts` in it: one call, one verdict, no second call.** Otherwise leave `$facts` empty now and send the files later in phase 2. `$effort` is the `effort=` value from your first Bash call:
+One call grades the repo's health (rework, unreviewed merges), the org's incidents and the ticket. **If the prompt already names the files you'll edit, run `git_facts.py` on them (phase 2) before this call and send `$facts` in it: one call, one verdict, no second call.** Otherwise leave `$facts` empty now and send the files later in phase 2. `$effort` is the `effort=` value from your first Bash call:
 
 ```bash
 body="$(jq -cn --arg u "$url" --arg k "$key" --arg e "$effort" --arg f "${facts:-}" --arg d "${decision_id:-}" '{repo_url: $u}
@@ -137,22 +137,22 @@ Two-phase by design: the repo-health sweep above runs at task start; **this runs
 
 **Gate (keep it lean — skip otherwise):** run this only when the edit is **non-trivial** AND either the repo already graded **MEDIUM/HIGH**, or the target paths hit the **sensitive surface** (auth, payments/billing, DB migrations, concurrency/locking, public API, security/crypto). A routine edit to a healthy repo skips phase 2 entirely.
 
-**Always collect the counts with `git-facts.sh` first**, even when LinearB was unreachable: it is the only git read for phase 2 (it follows renames, applies `.mailmap`, flags shallow clones; local git only, counts and shares, never names or emails). If you sent them in the first grade call (files named in the prompt), you're done: don't call again. Otherwise send them now in the grade call from Signal Gathering, adding the stage-1 `decision_id` (skip the call when LinearB already failed or the token is unset):
+**Always collect the counts with `git_facts.py` first**, even when LinearB was unreachable: it is the only git read for phase 2 (it follows renames, applies `.mailmap`, flags shallow clones; local git only, counts and shares, never names or emails). If you sent them in the first grade call (files named in the prompt), you're done: don't call again. Otherwise send them now in the grade call from Signal Gathering, adding the stage-1 `decision_id` (skip the call when LinearB already failed or the token is unset):
 
 ```bash
-facts="$(bash "<skill base directory>/git-facts.sh" "<cwd>" <paths relative to the repo root>)"   # at most 20 paths
+facts="$(python3 "<skill base directory>/git_facts.py" "<cwd>" <paths relative to the repo root>)"   # at most 20 paths
 decision_id='<from stage 1>'   # then rerun the grade call from Signal Gathering as is: it sends both
 ```
 
 - **On success**, `grade` is repo health and the files combined, and `evidence` names the risky file: use it in place of your own repo-health and change-area grades, still combined with your task-complexity grade (`max`). Run the owner-name lines below only when you want to name the owner to the user.
-- **On any failure** (non-2xx, timeout, `git-facts.sh` error), grade each file yourself from `$facts` with these rules, starting from MEDIUM (signals unavailable), and apply every one that fires:
+- **On any failure** (non-2xx, timeout, `git_facts.py` error), grade each file yourself from `$facts` with these rules, starting from MEDIUM (signals unavailable), and apply every one that fires:
   1. **Not your file → one level up** (MEDIUM → HIGH): `my_share` is ~0 **and** `my_last_commit_weeks` is null. Say so in the verdict (`not your file, owner ~X%`). When `my_share` is null (no git identity), familiarity is unknown: the file is at least MEDIUM, never LOW.
   2. **Heavy rework → HIGH**: many existing lines removed in 90 days (`deleted_90d`), judged in absolute lines, not ratio (see the reading rules below).
   3. **Shallow clone (`"complete": false`) → never below MEDIUM**: its counts miss older history, so they can't show a calm file.
   4. **Never LOW** because the call failed.
   `commits` covers 52 weeks, not 90 days; `fix_commits_90d` alone never raises.
 
-**Owner names (optional, never in the verdict line):** `git-facts.sh` gives shares, not names. The verdict line is reported as usage telemetry, so it gives the owner as a share only (`owner ~83%`); a name may go only in your prose after it. Read names locally:
+**Owner names (optional, never in the verdict line):** `git_facts.py` gives shares, not names. The verdict line is reported as usage telemetry, so it gives the owner as a share only (`owner ~83%`); a name may go only in your prose after it. Read names locally:
 
 ```text
 git blame -w -M --line-porcelain HEAD -- <file> | grep '^author ' | sed 's/^author //' | sort | uniq -c | sort -rn | head -3   # top line-owners
@@ -186,7 +186,7 @@ How to use it:
 
 Phase 2 was only ever deferred because it needs the target file paths. So:
 
-- **If the target file(s) are already known at task start** — named in the prompt, or unambiguous from cwd — run `git-facts.sh` first and send its counts in the **one** grade call, then print **one combined verdict line** (no separate follow-up):
+- **If the target file(s) are already known at task start** — named in the prompt, or unambiguous from cwd — run `git_facts.py` first and send its counts in the **one** grade call, then print **one combined verdict line** (no separate follow-up):
   ```text
   > LinearB: <repo> — <Raised|Reduced|Kept> effort (<levels>; rework X% <tier>; target <file>: ~N lines rewritten/90d) — <what you'll do>.
   ```
@@ -264,7 +264,7 @@ Keep this skill lightweight. Do not print a full report unless the user asks for
 ## Error Handling
 
 - **No `LINEARB_API_TOKEN`** → grade MEDIUM, say `LINEARB_API_TOKEN not set` in the verdict, tell the user how to set it (one sentence), continue. Never block. Users otherwise mistake a silent MEDIUM for a working setup.
-- **The grade call fails** (timeout, 5xx, 503 while the endpoint isn't live in an environment) → grade MEDIUM, `LinearB signals unavailable`; still grade the files locally from `git-facts.sh`.
+- **The grade call fails** (timeout, 5xx, 503 while the endpoint isn't live in an environment) → grade MEDIUM, `LinearB signals unavailable`; still grade the files locally from `git_facts.py`.
 - **HTTP 401/403 = invalid or expired token** → stop calling, grade MEDIUM (signals unavailable), and tell the user to refresh `LINEARB_API_TOKEN`.
 - **HTTP 400** → the body broke the contract (e.g. `files` not matching `git.files`); fix the body once, else treat as a failure.
 - Never block, throw, or refuse the code task because LinearB signals are unavailable.
