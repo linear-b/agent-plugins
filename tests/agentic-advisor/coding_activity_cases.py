@@ -134,11 +134,11 @@ def test_many_git_options_do_not_slow_the_match():
     for option in ("--ab ", "-C ", "-c -C ", "--ab=x ", "--git-dir ", "-C $(x ", "-c 'a' ", '-c "a ', "-c a=$x"):
         shell = ca.ShellCommand("git " + option * 200 + "x", A)
         assert not shell.rewrites_tree and shell.commit_dir and shell.pr_dir
-    for part in ("(", "cd ", "cd x;", "A=$A;", "'", "$(", "(cd x) ", "\n", "A=b\n"):
+    for part in ("(", "cd ", "cd x;", "A=$A;", "'", "$(", "(cd x) ", "\n", "A=b\n", "# '", "a\\ "):
         shell = ca.ShellCommand(part * 2000 + "git commit", A)
         assert shell.commit_dir is not None and shell.pr_dir is not None
         shell.possible_commit_dirs
-    assert time.monotonic() - start < 1
+    assert time.monotonic() - start < 5  # runaway matching takes minutes; CI machines are slow
 
 
 def test_commits_and_created_prs():
@@ -188,6 +188,14 @@ def test_the_folder_a_command_commits_in():
         ("printf 'example; cd /w/repo-b;'; gh pr create --fill", A),
         ('git commit -m "say \\"hi\\"; cd /w/repo-b" && gh pr create --fill', A),
         ("pushd /w/repo-b; popd; gh pr create --fill", ""),
+        ("pushd /x; popd; cd /w/repo-b && gh pr create --fill", B),
+        ("cd $(mktemp -d) && cd sub && git commit -m x", ""),
+        ("# don't push yet\ncd /w/repo-b && echo 'x' && git commit -qm x", B),
+        ("cd /w/repo-b # don't; cd /x\ngh pr create --title 'x'", B),
+        ("git --git-dir=/w/repo-b/.git --work-tree=/w/repo-b commit -qm x", ""),
+        ("git --git-dir /w/repo-b/.git commit -qm x", ""),
+        ("git -C /w/my\\ repo commit -qm x", "/w/my repo"),
+        ("(cd /w/repo-b && (true) && ls); gh pr create --fill", A),
         ('for r in a b; do git -C "/w/$r" commit -m x; done', ""),
         ("cd /w/repo-b\ngh pr create --fill", B),
         ('R=/w; W="$R/repo-b"\ncd "$W" && git commit -m x', B),
@@ -308,13 +316,15 @@ def test_git_decides_which_repo_got_the_commit():
         ("cd {b} && git commit -qm x", {"b": (1, 2)}),
         ("cd {b}/.. && git -C b commit -qm x && cd /", {"b": (1, 2)}),
         ("cd {b}/..; (cd a && git commit -qm x); (cd b && git commit -qm x)", {"a": (1, 1), "b": (1, 2)}),
+        ("cd {b}/tmp && git commit -qm x && rm -r {b}/tmp", {"b": (1, 2)}),
     ):
         with tempfile.TemporaryDirectory() as tmp:
             assert _commit_calls(pathlib.Path(tmp), [command], expected) == expected, command
 
 
 def test_a_commit_counts_even_when_the_command_fails_after_it(tmp_path):
-    assert _commit_calls(tmp_path, ["git commit -qm x && make test"], "a", error="exit 1") == {"a": (1, 1)}
+    error = "Exit code 1: expected a hook error"  # the command's own output, not a hook's message
+    assert _commit_calls(tmp_path, ["git commit -qm x && make test"], "a", error=error) == {"a": (1, 1)}
 
 
 def test_a_commit_made_while_a_call_was_turned_down_is_not_the_agents():

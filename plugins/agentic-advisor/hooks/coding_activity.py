@@ -26,6 +26,8 @@ EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 SUBAGENT_TOOLS = {"Task", "Agent"}
 REJECTED = ("User rejected tool use", "doesn't want to proceed with this tool use")
 HOOK_BLOCKED = "hook error"  # a hook denied the call before anyone saw it: not a proposed edit
+# The same, but not a command that ran and printed "hook error".
+HOOK_MESSAGE = re.compile(r"\s*(?:\w+:\S+ hook error|Permission (?:for|to) |The server-side auto mode classifier )")
 INTERRUPTED = "[Request interrupted by user"  # Esc mid-turn; Claude Code records it as a user message
 MAX_GAP_S = 300  # a longer pause between records is idle time, not activity
 MAX_CARRIED_CALLS = 200
@@ -247,7 +249,7 @@ def collect(records, repo_root, calls=None, context=None, find_commits=lambda re
             settled.append((call, not x.get("is_error")))
             repo = call.get("repo", "")
             text = _text(x.get("content")) if x.get("is_error") else ""
-            if HOOK_BLOCKED in text or any(s in text for s in REJECTED):
+            if HOOK_MESSAGE.match(text) or any(s in text for s in REJECTED):
                 call["commit"] = False  # it never ran, so a commit made meanwhile is someone else's
             if any(s in text for s in REJECTED):
                 session["tool_rejections"] += 1
