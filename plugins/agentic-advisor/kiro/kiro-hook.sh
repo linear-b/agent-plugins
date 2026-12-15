@@ -51,6 +51,19 @@ if [ -n "$src" ] && command -v python3 >/dev/null 2>&1 && (umask 077; mkdir -p "
   if [ "$1" = "report" ]; then out="$dir/$sid.full.jsonl"; extra=--patches; else out="$dir/$sid.jsonl"; extra=""; fi
   safe_file "$out" && safe_file "$out.lock" && safe_file "$out.state" || out=""
 fi
+# Kiro logs no diff for a shell command's edits: coding activity counts them around the command, if it's on.
+# Kiro doesn't read Claude Code's managed settings: install.sh --observability saves the mode here.
+shs="$dir/$sid.shell"
+[ -n "${LINEARB_AGENTIC_ADVISOR_MODES:-}" ] || LINEARB_AGENTIC_ADVISOR_MODES="$(cat "$here/modes" 2>/dev/null)"
+shell_edits() { # $1 = mark|settle
+  case ",$(printf '%s' "$LINEARB_AGENTIC_ADVISOR_MODES" | tr '[:upper:]' '[:lower:]' | tr -d ' ')," in *,observability,*|*,all,*) ;; *) return 0 ;; esac
+  # The report's off switches: nothing to count for a report that won't be sent.
+  case "$(printf '%s' "${LINEARB_AGENTIC_ADVISOR_ENABLED:-1}" | tr '[:upper:]' '[:lower:]')" in 0|false|off|no) return 0 ;; esac
+  case "$(printf '%s' "${LINEARB_TELEMETRY:-1}" | tr '[:upper:]' '[:lower:]')" in 0|false|off|no) return 0 ;; esac
+  [ -n "$out" ] && safe_file "$shs.pending" && safe_file "$shs.off" && [ ! -L "$shs.d" ] || return 0
+  python3 -I "$here/shell_edits.py" "$1" "$shs" <<<"$input" >/dev/null 2>&1
+}
+if [ "$event" = "PostToolUse" ]; then [ "$tool" != "Bash" ] || shell_edits settle; exit 0; fi
 if [ -n "$out" ]; then
   # shellcheck disable=SC2086  # $extra is one flag or nothing
   (umask 077; python3 -I "$here/kiro_transcript.py" "$src" "$out" $extra) 2>/dev/null && transcript="$out"
@@ -64,9 +77,7 @@ payload="$(jq -c --arg t "$tool" --arg tp "$transcript" '
     else . end' <<<"$input" 2>/dev/null)" || exit 0
 
 if [ "$1" = "report" ]; then
-  # Kiro doesn't read Claude Code's managed settings: install.sh --observability saves the mode here.
-  [ -n "${LINEARB_AGENTIC_ADVISOR_MODES:-}" ] || LINEARB_AGENTIC_ADVISOR_MODES="$(cat "$here/modes" 2>/dev/null)"
-  # Likewise the token from install.sh --token; one exported in the shell still wins.
+  # The token from install.sh --token; one exported in the shell still wins.
   [ -n "${LINEARB_API_TOKEN:-}" ] || LINEARB_API_TOKEN="$(cat "$here/token" 2>/dev/null)"
   # The signed-in Kiro account (IAM Identity Center or Builder ID): the reports' email, ahead of git's.
   # kiro-cli takes ~1s, so it's asked once per session (a miss is remembered too), and only if a report can go out.
@@ -84,15 +95,15 @@ if [ "$1" = "report" ]; then
   bash "$target" <<<"$payload" >/dev/null 2>&1
   bash "$here/../hooks/agentic-advisor-activity.sh" <<<"$payload" >/dev/null 2>&1
   # The rebuilt copies hold prompts and code: drop them when the session ends, and any left behind after a week.
-  if [ "$event" = "SessionEnd" ] && [ -n "$sid" ]; then rm -f "$dir/$sid".*; fi
-  find "$dir" -type f -mtime +7 -delete 2>/dev/null
+  if [ "$event" = "SessionEnd" ] && [ -n "$sid" ]; then rm -rf "$shs.d"; rm -f "$dir/$sid".*; fi
+  find "$dir" -mindepth 1 \( -type f -o -type d -empty \) -mtime +7 -delete 2>/dev/null
   exit 0
 fi
 
 # The LinearB figures for this repo: the hook holds the token, never the model. A prompt fetches them
 # (its ticket may differ) and saves them for this session's holds; a held edit also sends its file's git counts.
 signals() { # $1 = fetch|cached, $2 = prompt
-  local cwd sf fp at r rel=""; cwd="$(jq -r '.cwd // "."' <<<"$input" 2>/dev/null)"; at="$cwd"
+  local cwd sf fp at r rel="" tk="" dec=""; cwd="$(jq -r '.cwd // "."' <<<"$input" 2>/dev/null)"; at="$cwd"
   # A held edit is graded for the edited file's repo, which may not be the session's.
   fp="$(jq -r '.tool_input.file_path // empty' <<<"$payload" 2>/dev/null)"
   if [ -n "$fp" ]; then
@@ -109,8 +120,19 @@ signals() { # $1 = fetch|cached, $2 = prompt
     sf="$sf.$(printf '%s' "$rel" | cksum | cut -d' ' -f1)"
   fi
   if [ "$1" = cached ] && [ -n "$out" ] && safe_file "$sf" && [ -s "$sf" ]; then cat "$sf"; return; fi
-  bash "$here/signals.sh" "$cwd" "${2:-}" "$rel" 2>/dev/null | { if [ -n "$out" ] && safe_file "$sf"; then (umask 077; tee "$sf"); else cat; fi; }
+  [ -z "$out" ] || ! safe_file "$dir/$sid.nudged" || (umask 077; : > "$dir/$sid.nudged")
+  # A hold's call keeps the current task's ticket and decision_id, in any repo
+  if [ -n "$out" ] && safe_file "$task" && [ -s "$task" ]; then
+    tk="$(jq -r '.ticket // empty' "$task" 2>/dev/null)"; dec="$(jq -r '.decision_id // empty' "$task" 2>/dev/null)"
+  fi
+  bash "$here/signals.sh" "$cwd" "${2:-}" "$rel" "$tk" "$dec" 2>/dev/null | { if [ -n "$out" ] && safe_file "$sf"; then (umask 077; tee "$sf"); else cat; fi; }
+  # The prompt's figures name the task for its holds; without them its own ticket still stands
+  if [ "$1" = fetch ] && [ -n "$out" ] && safe_file "$sf" && safe_file "$task"; then
+    tk="$(tail -1 "$sf" | jq -c 'select(type == "object") | {ticket, decision_id}' 2>/dev/null)"
+    [ -z "$tk" ] || (umask 077; printf '%s\n' "$tk" > "$task")
+  fi
 }
+task="$dir/$sid.task"
 res="$(bash "$target" <<<"$payload" 2>/dev/null)"
 # A hold becomes Kiro's block: the reason goes to the model on stderr.
 reason="$(jq -r 'select(.hookSpecificOutput.permissionDecision? == "deny") | .hookSpecificOutput.permissionDecisionReason // empty' <<<"$res" 2>/dev/null)"
@@ -124,11 +146,19 @@ fi
 if [ "$event" = "UserPromptSubmit" ]; then
   ctx="$(jq -r '.hookSpecificOutput.additionalContext // empty' <<<"$res" 2>/dev/null)"
   prompt="$(jq -r '.prompt // empty' <<<"$input")"
+  # Every prompt is a new task: no grade, ticket or decision_id carries over from the last one
+  if [ -n "$out" ]; then
+    rm -f "$task" "$dir/$sid".signals.*
+    tk="$(grep -oE '[A-Z][A-Z0-9]+-[0-9]+' <<<"$prompt" | head -1)"
+    [ -z "$tk" ] || (umask 077; printf '{"ticket":"%s"}\n' "$tk" > "$task")
+  fi
   # The nudge comes once per session; a later prompt naming a ticket still gets that ticket's figures,
-  # but only if this session was nudged (saved figures): off and baseline sessions never are.
-  [ -n "$ctx" ] || { grep -qE '[A-Z][A-Z0-9]+-[0-9]+' <<<"$prompt" && [ -n "$sid" ] && compgen -G "$dir/$sid.signals.*" >/dev/null; } || exit 0
+  # but only if this session got figures before: off and baseline sessions never are.
+  [ -n "$ctx" ] || { grep -qE '[A-Z][A-Z0-9]+-[0-9]+' <<<"$prompt" && [ -n "$out" ] && [ -f "$dir/$sid.nudged" ]; } || exit 0
   [ -z "$ctx" ] || printf '%s\n\n' "$ctx"
   # With the nudge, the LinearB figures themselves: the hook holds the token, so the model never does.
   signals fetch "$prompt"
 fi
+# Last, so a slow snapshot never costs a hold
+if [ "$event" = "PreToolUse" ] && [ "$tool" = "Bash" ]; then shell_edits mark; fi
 exit 0

@@ -74,7 +74,7 @@ awk -v ins="$dest/kiro/skill-signals.md" '
   /^## (Before Gathering|Effort Level)/ { skip = 0 }
   skip { next }
   /^```bash$/ { buf = $0; inblock = 1; next }
-  inblock { buf = buf "\n" rep($0, "# then rerun the grade call from Signal Gathering, with `+ {decision_id: \"<from stage 1>\"}` added to the body", "# then grade the files from these counts as Signals on Kiro says"); if ($0 == "```") { inblock = 0; if (buf !~ /pm\/issues|agentic-advisor\/grade/) print buf }; next }
+  inblock { if ($0 ~ /rerun the grade call/) $0 = "# then grade the files from these counts as Signals on Kiro says"; buf = buf "\n" $0; if ($0 == "```") { inblock = 0; if (buf !~ /pm\/issues|agentic-advisor\/grade/) print buf }; next }
   {
     $0 = rep($0, "directly via curl with a LINEARB_API_TOKEN (no MCP connector needed); degrades to MEDIUM effort when the token is missing or the API is unavailable", "from the signals the plugin'"'"'s Kiro hook adds to the context; degrades to MEDIUM effort when they are unavailable")
     $0 = rep($0, "If you sent them in the first grade call (files named in the prompt), you'"'"'re done: don'"'"'t call again. Otherwise send them now in the grade call from Signal Gathering, adding the stage-1 `decision_id` (skip the call when LinearB already failed or the token is unset):", "Then grade them as Signals on Kiro says:")
@@ -89,10 +89,14 @@ awk -v ins="$dest/kiro/skill-signals.md" '
 cp "$skill/SKILL.md" "$dest/skills/agentic-advisor/SKILL.md"
 
 # Global hooks (V3). PreToolUse matches every tool: the adapter drops the ones that don't matter.
+# PostToolUse only counts shell edits, so it runs for Kiro's shell tools alone.
 run="$(printf '%q' "$dest/kiro/kiro-hook.sh")"   # Kiro runs the command through a shell
 jq -n --arg t "$run trigger" --arg r "$run report" '{version: "v1", hooks: [
   {name: "agentic-advisor-prompt", trigger: "UserPromptSubmit", action: {type: "command", command: $t}, timeout: 10},
   {name: "agentic-advisor-hold", trigger: "PreToolUse", matcher: "*", action: {type: "command", command: $t}, timeout: 10},
+  {name: "agentic-advisor-shell", trigger: "PostToolUse", matcher: "execute_bash", action: {type: "command", command: $t}, timeout: 10},
+  {name: "agentic-advisor-shell-pwsh", trigger: "PostToolUse", matcher: "execute_pwsh", action: {type: "command", command: $t}, timeout: 10},
+  {name: "agentic-advisor-shell-tool", trigger: "PostToolUse", matcher: "shell", action: {type: "command", command: $t}, timeout: 10},
   {name: "agentic-advisor-report", trigger: "Stop", action: {type: "command", command: $r}, timeout: 30},
   {name: "agentic-advisor-report-end", trigger: "SessionEnd", action: {type: "command", command: $r}, timeout: 30}
 ]}' > "$hooks.new"

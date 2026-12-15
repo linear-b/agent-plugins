@@ -25,7 +25,11 @@ HOOK_BLOCKED = "hook error"  # a hook denied the call before anyone saw it: not 
 INTERRUPTED = "[Request interrupted by user"  # Esc mid-turn; Claude Code records it as a user message
 # Files a checkout, stash or merge rewrites are not the agent's writing.
 # `git` only where a command starts, so the word inside a quoted script or string doesn't match.
-_GIT = r"(?:^|[;&|(\n])\s*git\s+(?:-C\s+\S+\s+)?"
+# Env vars before it and options before the subcommand (`GIT_PAGER=cat git --no-pager -C x stash pop`) are skipped.
+_VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s"'])+"""
+_WITH_VALUE = r"(?:-[cC]|--git-dir|--work-tree|--namespace)\s"  # each option matches one way only, or this backtracks
+_OPTION = rf"(?:{_WITH_VALUE}\s*{_VALUE}|(?!{_WITH_VALUE})-[\w-]+(?:={_VALUE})?)\s+"
+_GIT = rf"(?:^|[;&|(\n])\s*(?:\w+=(?:{_VALUE})?\s+)*git\s+(?:{_OPTION})*"
 GIT_TREE_OP = re.compile(
     _GIT + r"(?:checkout|switch|stash|pull|merge|rebase|reset|restore|"
     r"cherry-pick|revert|am|apply|worktree)\b",
@@ -33,7 +37,7 @@ GIT_TREE_OP = re.compile(
 )
 # Claude Code tags a commit from git's output, so a quiet `git commit -q` needs this fallback.
 GIT_COMMIT = re.compile(_GIT + r"commit\b(?![^;&|\n]*--dry-run)", re.M)
-COMMAND_DIR = re.compile(r"^\s*cd\s+(\S+)\s*&&|\bgit\s+-C\s+(\S+)")
+COMMAND_DIR = re.compile(rf"^\s*cd\s+({_VALUE})\s*&&|\bgit\s+(?:{_OPTION})*?-C\s+({_VALUE})")
 HEREDOC = re.compile(r"(<<-?\s*(['\"]?)([^\s'\"<>;&|()]+)\2[^\n]*\n).*?\n[ \t]*\3[ \t]*(?=\n|$)", re.S)
 
 
@@ -360,7 +364,9 @@ def build_payloads(
     primary = session_repo if session_repo in active else ""
     if not primary and active:
         primary = max(active, key=lambda r: active[r].counts["ai_lines_added"] + active[r].counts["shell_lines_added"])
-    if not primary and urls.get(session_repo) and (tokens or session.get("turns")):
+    # A window with no turn, tool call, edit or token used (e.g. a SessionEnd right after a Stop) sends nothing
+    used = any(any(c.values()) for c in tokens.values())
+    if not primary and urls.get(session_repo) and (used or session.get("turns") or session.get("tool_calls")):
         primary = session_repo
         active[primary] = Repo()
 

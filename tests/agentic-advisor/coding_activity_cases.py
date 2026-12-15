@@ -113,6 +113,30 @@ def test_shell_edits_count_but_a_checkout_does_not():
     assert counts(records)[A] == {"shell_lines_added": 2, "shell_lines_deleted": 1}
 
 
+def test_git_options_and_env_vars_do_not_hide_a_tree_command():
+    for cmd in ("git --no-pager stash pop", "git -c core.pager=cat -C x stash pop", "GIT_PAGER=cat git stash pop",
+                "git --git-dir /x stash pop", 'GIT_SEQUENCE_EDITOR="sed -i x" git rebase -i'):  # fmt: skip
+        assert ca.GIT_TREE_OP.search(cmd), cmd
+    for cmd in ("git --no-pager diff", "git log --grep checkout", "echo git stash pop"):
+        assert not ca.GIT_TREE_OP.search(cmd), cmd
+    assert ca.GIT_COMMIT.search('git -c user.name="A B" commit -m x')
+
+
+def test_the_command_folder_is_found_behind_options_and_in_quotes():
+    for cmd in ("git --no-pager -C /w/repo-b commit -qm x", "git -c a.b=c -C '/w/repo-b' commit -qm x", 'cd "/w/repo-b" && git commit'):
+        assert ca._command_dir(cmd, A) == B, cmd
+    assert ca._command_dir("cd '/w/my repo' && ls", A) == "/w/my repo"
+    assert ca._command_dir("git commit -C HEAD", A) == A
+
+
+def test_many_git_options_do_not_slow_the_match():
+    start = time.monotonic()
+    for option in ("--ab ", "-C ", "-c -C ", "--ab=x ", "--git-dir "):
+        assert not ca.GIT_TREE_OP.search("git " + option * 200 + "x")
+        ca._command_dir("git " + option * 200 + "x", A)
+    assert time.monotonic() - start < 1
+
+
 def test_commits_and_created_prs():
     records = [
         tool_use("b1", "Bash", command="git commit -m x"),
@@ -249,6 +273,16 @@ def test_session_counts_go_to_a_repo_that_is_reported():
     payloads = ca.build_payloads(*ca.collect(records, fake_root), git=no_remote_b)
 
     assert [(p["tags"]["repo"], p["tags"]["turns"]) for p in payloads] == [("repo-a", "1")]
+
+
+def test_an_empty_window_sends_nothing_but_tokens_alone_do():
+    end = [{"type": "user", "cwd": A, "message": {"content": "<command-name>/exit</command-name>"}}]
+    zero = {"type": "assistant", "cwd": A, "message": {"id": "m0", "model": "<synthetic>", "usage": {"output_tokens": 0}, "content": []}}
+    used = {"type": "assistant", "cwd": A, "message": {"id": "m1", "model": "claude-x", "usage": {"output_tokens": 3}, "content": []}}
+
+    assert ca.build_payloads(*ca.collect(end, fake_root), git=fake_git) == []
+    assert ca.build_payloads(*ca.collect(end + [zero], fake_root), git=fake_git) == []
+    assert [p["tags"]["tokens_output"] for p in ca.build_payloads(*ca.collect([used], fake_root), git=fake_git)] == ["3"]
 
 
 def test_file_types_count_each_file_once():

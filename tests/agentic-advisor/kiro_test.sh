@@ -168,6 +168,161 @@ activity() {
 check "activity: an edit's lines come from Kiro's snapshots, tagged as Kiro" activity
 teardown
 
+# Kiro logs no diff for a shell command's edits: the repo's files are compared before and after it.
+shell_payload() { jq -cn --arg c "$1" --arg t "${2:-execute_bash}" '{tool_name: $t, tool_input: {command: $c}} | tojson | .[1:-1] | ",\(.)"' -r; }
+sh_run() { # $1 command, $2 success (default true): the hooks around it and Kiro's records of it
+  N_SH=$((${N_SH:-0}+1))
+  run trigger PreToolUse "$(shell_payload "$1")"
+  (cd "$REPO" && eval "$1") >/dev/null 2>&1
+  run trigger PostToolUse "$(shell_payload "$1")"
+  add "$(jq -cn --arg c "$1" --arg i "s$N_SH" '{type:"tool_call",toolCallId:$i,toolName:"execute_bash",args:{command:$c}}')"
+  add "$(jq -cn --arg i "s$N_SH" --argjson ok "${2:-true}" '{type:"tool_result",toolCallId:$i,success:$ok}')"
+}
+shell_setup() {
+  setup
+  export LINEARB_AGENTIC_ADVISOR_MODES=observability
+  KD="$XDG_CACHE_HOME/agentic-advisor/kiro"
+  add_skill; add_say "$LOW"
+  mkdir -p "$REPO/src"; printf 'a\nb\nc\n' > "$REPO/src/app.py"
+  git -C "$REPO" config user.name dev; git -C "$REPO" add src/app.py; git -C "$REPO" commit -q -m base
+}
+shell_total() { # $1 added, $2 deleted
+  run report Stop; await_calls 2
+  activity_events | jq -e --arg a "$1" --arg d "$2" '.[0].tags | .shell_lines_added == $a and .shell_lines_deleted == $d' >/dev/null \
+    || { activity_events | jq -c 'map(.tags | {shell_lines_added, shell_lines_deleted, ai_lines_added})' >&2; return 1; }
+}
+left_clean() { ! compgen -G "$KD/$SID.shell*" >/dev/null && [ -z "$(git -C "$REPO" diff --cached --name-only)" ]; }
+
+shell_setup
+sh_run "perl -pi -e 's/b/B/' src/app.py; echo d >> src/app.py; printf 'x\ny\n' > 'src/né w.py'"
+check "shell edits: changed lines and a new file count" shell_total 4 1
+check "shell edits: nothing is left in the cache or staged in the repo" left_clean
+teardown
+
+shell_setup
+printf 'a\nB\nC\n' > "$REPO/src/app.py"; printf '1\n2\n3\n' > "$REPO/src/new.py"   # uncommitted before any command
+sh_run "perl -pi -e 's/\$/!/' src/app.py src/new.py"
+sh_run "ls"
+sh_run "rm src/new.py"
+check "shell edits: uncommitted lines edited again count, the ones already there don't" shell_total 6 9
+teardown
+
+shell_setup
+sh_run "echo d >> src/app.py"; sh_run "echo d >> src/app.py"
+sh_run "echo e >> src/app.py; false" false
+sh_run "echo f >> src/app.py; git commit -qam more"
+sh_run "$(printf 'cat > src/h.py <<E\n1\n2\nE\n\n')
+"
+check "shell edits: a repeated, a failed, a committing and a heredoc command all count" shell_total 6 0
+teardown
+
+shell_setup
+git -C "$REPO" checkout -q -b other; printf 'z\nz\nz\nz\n' > "$REPO/src/z.py"; git -C "$REPO" add .; git -C "$REPO" commit -q -m z; git -C "$REPO" checkout -q -
+sh_run "git checkout -q other"
+sh_run "python3 -c \"open('img.png','wb').write(b'\\0\\n' * 500)\""
+sh_run "echo d >> src/app.py"
+check "shell edits: a checkout and a binary file don't count" shell_total 1 0
+teardown
+
+shell_setup
+sh_run "echo d >> src/app.py"
+echo user >> "$REPO/src/app.py"   # typed by the user between commands
+run trigger PreToolUse "$(shell_payload 'echo never-ran')"; echo user2 >> "$REPO/src/app.py"
+run trigger PostToolUse "$(shell_payload 'echo another')"
+add_edit src/app.py $'a\n' $'b\n'
+sh_run "echo e >> src/app.py"
+mixed() { shell_total 2 0 && activity_events | jq -e '.[0].tags.ai_lines_added == "1"' >/dev/null; }
+check "shell edits: the user's and the edit tool's own lines aren't counted as shell lines" mixed
+teardown
+
+shell_setup
+git init -q "$T/other repo"; git -C "$T/other repo" remote add origin https://github.com/acme/other.git
+sh_run "cd '$T/other repo' && echo x > a.py"
+other_repo() { run report Stop; await_calls 2; activity_events | jq -e 'map(select(.tags.repo == "other"))[0].tags.shell_lines_added == "1"' >/dev/null; }
+check "shell edits: a cd to a quoted folder with a space counts in that repo" other_repo
+teardown
+
+shell_setup
+run trigger PreToolUse "$(shell_payload 'echo slow')"; run trigger PreToolUse "$(shell_payload 'echo d >> src/app.py')"
+echo d >> "$REPO/src/app.py"
+run trigger PostToolUse "$(shell_payload 'echo slow')"; run trigger PostToolUse "$(shell_payload 'echo d >> src/app.py')"
+overlapped() { compgen -G "$KD/$SID.shell.*.json" >/dev/null; }
+check "shell edits: another command's end doesn't drop the snapshot of one still running" overlapped
+teardown
+
+shell_setup
+sh_run "echo d >> src/app.py"
+full="$KD/$SID.full.jsonl"; mkdir -p "$full.state"; touch "$full.state/x"   # the checkpoint can't be saved
+python3 -I "$PLUGIN/kiro/kiro_transcript.py" "$SESSION" "$full" --patches >/dev/null 2>&1
+kept_counts() { compgen -G "$KD/$SID.shell.*.json" >/dev/null && rm -rf "$full.state" "$full" && shell_total 1 0 && left_clean; }
+check "shell edits: counts survive a run that dies before saving its checkpoint" kept_counts
+teardown
+
+shell_setup
+mkdir -p "$REPO/vendor"; seq 500 > "$REPO/vendor/big.txt"; sleep 0.1
+sh_run "echo vendor/ > .gitignore"
+sh_run "git add -f vendor/big.txt"
+sh_run "git rm -q --cached vendor/big.txt"
+sh_run "rm .gitignore"
+check "shell edits: files that git starts or stops ignoring or tracking don't count" shell_total 1 1
+teardown
+
+shell_setup
+seq 100 > "$REPO/src/old.txt"; git -C "$REPO" add src/old.txt; git -C "$REPO" commit -q -m old
+sh_run "git mv src/old.txt 'src/né w.txt'"
+sh_run "mv 'src/né w.txt' src/last.txt; echo 101 >> src/last.txt"
+check "shell edits: a moved file counts only the lines edited in it" shell_total 1 0
+teardown
+
+shell_setup
+git -C "$REPO" config filter.lfs.clean "printf 'pointer\n' #"
+echo '*.csv filter=lfs' > "$REPO/.gitattributes"; seq 100 > "$REPO/data.csv"; touch -t 202001010000 "$REPO/data.csv"; git -C "$REPO" add .; git -C "$REPO" commit -q -m lfs
+sh_run "echo 101 >> data.csv; echo d >> src/app.py"
+sh_run "cd \"\$PWD/src\" && printf '1\n2\n3\n' >> app.py"
+check "shell edits: an LFS file is skipped, and a cd to a variable still counts" shell_total 4 0
+teardown
+
+shell_setup
+git init -q "$T/lib"; echo x > "$T/lib/a.py"; git -C "$T/lib" add .; git -C "$T/lib" -c user.name=dev commit -q -m lib
+git -C "$REPO" -c protocol.file.allow=always submodule --quiet add "$T/lib" sub; git -C "$REPO" commit -q -m sub
+touch -t 202001010000 "$REPO/sub/a.py"
+git -C "$REPO" config core.splitIndex true; echo x > "$REPO/src/untracked.py"
+git_files() { find "$REPO/.git" -type f -exec cksum {} + | LC_ALL=C sort; }
+before="$(git_files)"
+run trigger PreToolUse "$(shell_payload 'echo d >> src/app.py')"
+git_dir_untouched() { [ -f "$KD/$SID.shell.pending" ] && [ "$(git_files)" = "$before" ]; }
+check "shell edits: a snapshot changes nothing in .git, split index and submodules included" git_dir_untouched
+teardown
+
+shell_setup
+bad_name() { shell_total 3 0; }
+sh_run "echo d >> src/app.py; printf '1\n2\n' > \$'src/\\xff.py'"
+if compgen -G "$REPO/src/*.py" | LC_ALL=C grep -q "$(printf '\377')"; then   # macOS refuses such a name
+  check "shell edits: a file name that isn't UTF-8 doesn't stop the report" bad_name
+fi
+teardown
+
+shell_setup
+LINEARB_TELEMETRY=0 run trigger PreToolUse "$(shell_payload 'echo d >> src/app.py')"
+opted_out() { [ "$rc" -eq 0 ] && ! compgen -G "$KD/$SID.shell*" >/dev/null; }
+check "shell edits: no snapshot with LINEARB_TELEMETRY=0" opted_out
+LINEARB_AGENTIC_ADVISOR_ENABLED=false run trigger PreToolUse "$(shell_payload 'echo d >> src/app.py')"
+check "shell edits: no snapshot with the advisor turned off" opted_out
+teardown
+
+shell_setup
+unset LINEARB_AGENTIC_ADVISOR_MODES
+run trigger PreToolUse "$(shell_payload 'echo d >> src/app.py')"
+no_snapshot() { [ "$rc" -eq 0 ] && ! compgen -G "$KD/$SID.shell*" >/dev/null; }
+check "shell edits: no snapshot while observability is off" no_snapshot
+export LINEARB_AGENTIC_ADVISOR_MODES=observability
+REAL_GIT="$(command -v git)"
+printf '#!/usr/bin/env bash\ncase "$*" in *"add -A"*) exec sleep 8 ;; esac\nexec "%s" "$@"\n' "$REAL_GIT" > "$T/bin/git"; chmod +x "$T/bin/git"
+SECONDS=0; run trigger PreToolUse "$(shell_payload 'echo d >> src/app.py')"; run trigger PreToolUse "$(shell_payload 'echo e >> src/app.py')"
+slow_repo() { [ "$rc" -eq 0 ] && [ "$SECONDS" -lt 7 ] && [ -f "$KD/$SID.shell.off" ] && [ ! -e "$KD/$SID.shell.d" ]; }
+check "shell edits: a repo too slow to snapshot is skipped for the rest of the session" slow_repo
+teardown
+
 setup
 add_skill; add_say "$LOW"
 add_edit src/app.py $'a\n' $'b\n'
@@ -309,10 +464,10 @@ hooks="$KIRO_HOME/hooks/agentic-advisor.json"
 installed() {
   [ -f "$KIRO_HOME/skills/agentic-advisor/SKILL.md" ] && [ -x "$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh" ] \
     && [ -f "$KIRO_HOME/agentic-advisor/.claude-plugin/plugin.json" ] \
-    && jq -e '[.hooks[].trigger] == ["UserPromptSubmit","PreToolUse","Stop","SessionEnd"]' "$hooks" >/dev/null \
+    && jq -e '[.hooks[].trigger] == ["UserPromptSubmit","PreToolUse","PostToolUse","PostToolUse","PostToolUse","Stop","SessionEnd"]' "$hooks" >/dev/null \
     && jq -e --arg run "$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh " 'all(.hooks[]; .action.command | startswith($run))' "$hooks" >/dev/null
 }
-check "install: the skill, the scripts and four hooks land in ~/.kiro" installed
+check "install: the skill, the scripts and the hooks land in ~/.kiro" installed
 mkdir -p "$XDG_CACHE_HOME/agentic-advisor/kiro"
 "$PLUGIN/kiro/install.sh" --uninstall >/dev/null
 removed() {
@@ -375,7 +530,7 @@ KSKILL="$KIRO_HOME/skills/agentic-advisor/SKILL.md"
 # shellcheck disable=SC2016  # markdown backticks, matched literally
 skill_takes_signals() {
   grep -q '^## Signals on Kiro' "$KSKILL" && ! grep -q 'curl -fsS\|x-api-key\|^## Access\|^## Repo Resolution\|pm/issues\|agentic-advisor/grade\|grade endpoint with' "$KSKILL" \
-    && grep -q 'git-facts.sh" "<cwd>"' "$KSKILL" \
+    && grep -q 'git-facts.sh" "<cwd>"' "$KSKILL" && ! grep -q 'rerun the grade call\|Signal Gathering' "$KSKILL" \
     && grep -q 'curl -fsS' "$PLUGIN/skills/agentic-advisor/SKILL.md" && ! grep -q 'Signals on Kiro' "$PLUGIN/skills/agentic-advisor/SKILL.md" \
     && sed -n 3p "$KSKILL" | grep -q "signals the plugin's Kiro hook adds" && ! sed -n 3p "$KSKILL" | grep -q 'curl\|TOKEN' \
     && grep -q 'kiro/install.sh --token' "$KSKILL" && ! grep -q 'fetch that ticket\|rule in Access\|^## Error Handling' "$KSKILL"
@@ -388,7 +543,8 @@ cat > "$T/bin/curl" <<STUB
 cat >> "$T/headers"; echo "\$*" >> "$T/args"
 for a in "\$@"; do case "\$a" in
   */agentic-advisor/grade) [ -n "\${FAIL_GRADE:-}" ] && exit 22
-    echo '{"decision_id":"d_1","repo":"widgets","grade":"MEDIUM","evidence":"rework 2.5%; ticket ABC-123: security label"}' ;;
+    echo x >> "$T/ncalls"; n="\$(wc -l < "$T/ncalls" | tr -d ' ')"   # a fresh decision_id per call
+    echo '{"decision_id":"d_'"\$n"'","repo":"widgets","grade":"MEDIUM","evidence":"rework 2.5%; ticket ABC-123: security label"}' ;;
 esac; done
 STUB
 SIG="$KIRO_HOME/agentic-advisor/kiro/signals.sh"
@@ -404,23 +560,30 @@ env_wins() { LINEARB_API_TOKEN=env-token "$SIG" "$REPO" >/dev/null && grep -q 'x
 check "signals.sh: a token exported in the shell wins over the saved one" env_wins
 failed() { FAIL_GRADE=1 "$SIG" "$REPO" | grep -q 'unavailable: the grade call failed'; }
 check "signals.sh: a failed grade call is unavailable, not a calm repo" failed
+UNBORN="$T/unborn"; git init -q "$UNBORN"; git -C "$UNBORN" remote add origin https://github.com/acme/widgets.git; : > "$T/args"
+no_history() { "$SIG" "$UNBORN" "" a.py | grep -q 'unavailable: the git history of a.py could not be read' && [ ! -s "$T/args" ]; }
+check "signals.sh: a file whose history can't be read is unavailable, never a repo-only grade" no_history
 ADAPTER_SAVED="$ADAPTER"; ADAPTER="$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh"
 run trigger UserPromptSubmit ',"prompt":"fix ABC-123 in the parser"'
+dec1="$(grep -o '"decision_id":"d_[0-9]*"' <<<"$out" | tail -1)"
 prompt_signals() { [ "$rc" -eq 0 ] && grep -q 'agentic-advisor' <<<"$out" && grep -q '^LinearB signals' <<<"$out" && grep -q '"grade":"MEDIUM"' <<<"$out"; }
 check "prompt: Kiro's nudge comes with the LinearB figures from the hook" prompt_signals
 git -C "$REPO" log -1 >/dev/null 2>&1 || git -C "$REPO" -c user.name=dev commit -q --allow-empty -m init   # git-facts.sh needs history
+: > "$T/args"
 run trigger PreToolUse "$(edit src/app.py)"
 hold_signals() { [ "$rc" -eq 2 ] && grep -q '^LinearB signals' <<<"$err" && grep -q '"repo":"widgets"' <<<"$err" \
-  && grep -q '"files":\["src/app.py"\],"git":{"complete":' "$T/args"; }
-check "hold: an edit held for the grade gets the LinearB figures, with the edited file's git counts in the call" hold_signals
+  && grep -q '"files":\["src/app.py"\],"git":{"complete":' "$T/args" \
+  && [ -n "$dec1" ] && grep -q "$dec1"',"ticket_key":"ABC-123"' "$T/args"; }
+check "hold: an edit held for the grade gets the LinearB figures, with the file's git counts and the prompt's ticket and decision_id" hold_signals
 : > "$T/headers"
 run trigger PreToolUse "$(edit src/app.py)"
 hold_cached() { [ "$rc" -eq 2 ] && grep -q '"repo":"widgets"' <<<"$err" && [ ! -s "$T/headers" ]; }
 check "hold: the figures are fetched once per session (the prompt's fetch is reused)" hold_cached
 OTHER="$T/other"; git init -q "$OTHER"; git -C "$OTHER" remote add origin https://github.com/acme/other.git; : > "$T/args"
+git -C "$OTHER" -c user.name=dev -c user.email=dev@example.com commit -q --allow-empty -m init
 run trigger PreToolUse "$(edit src/app.py | sed "s#$REPO/src/app.py#$OTHER/x.py#")"
-hold_other_repo() { [ "$rc" -eq 2 ] && grep -q 'acme/other.git' "$T/args"; }
-check "hold: an edit in another repo gets that repo's figures" hold_other_repo
+hold_other_repo() { [ "$rc" -eq 2 ] && grep -q 'acme/other.git' "$T/args" && grep -q "$dec1"',"ticket_key":"ABC-123"' "$T/args"; }
+check "hold: an edit in another repo gets that repo's figures, with the task's ticket and decision_id" hold_other_repo
 : > "$T/headers"
 run trigger UserPromptSubmit ',"prompt":"what does this repo do?"'
 no_fetch() { [ -z "$out" ] && [ ! -s "$T/headers" ]; }
@@ -428,6 +591,19 @@ check "prompt: no code task, no nudge and no LinearB call" no_fetch
 run trigger UserPromptSubmit ',"prompt":"now fix ABC-124 in the parser"'
 later_ticket() { [ "$rc" -eq 0 ] && grep -q '^LinearB signals' <<<"$out" && grep -q '"ticket_key":"ABC-124"' "$T/args"; }
 check "prompt: a later prompt naming another ticket gets its figures without a second nudge" later_ticket
+: > "$T/args"
+run trigger PreToolUse "$(edit src/app.py)"
+new_task_file() { [ "$rc" -eq 2 ] && grep -q '"files":\["src/app.py"\]' "$T/args" && grep -q '"ticket_key":"ABC-124"' "$T/args"; }
+check "hold: after a new prompt, the same file is graded again for the new task, not reused" new_task_file
+KD="$XDG_CACHE_HOME/agentic-advisor/kiro"
+had_state() { [ -s "$KD/$SID.task" ] && compgen -G "$KD/$SID.signals.*.*" >/dev/null; }
+check "state: the task's ticket and decision_id, and its file grades, are kept for its held edits" had_state
+run trigger UserPromptSubmit ',"prompt":"now refactor the lexer"'
+ticketless_task() { [ ! -e "$KD/$SID.task" ] && ! compgen -G "$KD/$SID.signals.*" >/dev/null; }
+check "prompt: a new task without a ticket drops the last task's grades, ticket and decision_id" ticketless_task
+FAIL_GRADE=1 run trigger UserPromptSubmit ',"prompt":"fix ABC-126 in the lexer"'
+failed_prompt_ticket() { grep -q 'unavailable' <<<"$out" && [ "$(jq -r .ticket "$KD/$SID.task")" = ABC-126 ]; }
+check "prompt: the ticket is kept for the task's holds when the prompt's own call fails" failed_prompt_ticket
 : > "$T/args"
 LINEARB_AGENTIC_ADVISOR_ENABLED=false run trigger UserPromptSubmit ',"prompt":"fix ABC-125"' "sess_offsession1"
 off_no_fetch() { [ -z "$out" ] && ! grep -q 'ABC-125' "$T/args"; }
