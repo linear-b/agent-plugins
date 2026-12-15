@@ -6,6 +6,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PLUGIN="$ROOT/plugins/agentic-advisor"
 ADAPTER="$PLUGIN/kiro/kiro-hook.sh"
 SID="sess_0b5d1a2e-1111-2222-3333-444455556666"
+export LINEARB_API_URL="http://127.0.0.1:9"   # nothing listens there, should a test ever reach the real curl
 
 pass=0; fail=0
 check() {
@@ -61,7 +62,7 @@ add_edit() {
     _meta:{kiro:{checkpoint:{original:"kiro-snapshot-v2://\($sid):b\($id)/?originalPath%3D\($r)",modified:"kiro-snapshot-v2://\($sid):a\($id)/?originalPath%3D\($r)"}}}}')"
 }
 add_call() { add "$(jq -cn --arg id "$1" --arg t "$2" --arg p "$3" '{type:"tool_call",toolCallId:$id,toolName:$t,args:{path:$p,oldStr:"x",newStr:"y"}}')"; }
-activity_events() { cat "$T"/curl/call.* 2>/dev/null | jq -sc 'map(select(.metric_name == "agentic_advisor.coding_activity"))'; }
+activity_events() { events_of coding_activity; }
 LOW='> LinearB: widgets — Kept effort (low; rework 1.2%) — lean diff.'
 MEDIUM='> LinearB: widgets — Kept effort (medium; rework 6.5%) — focused diff.'
 
@@ -74,7 +75,9 @@ run() { out="$(payload "$2" "${3:-}" "${4:-}" | "$ADAPTER" "$1" 2>"$T/err")"; rc
 
 allowed() { [ "$rc" -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]; }
 blocked() { [ "$rc" -eq 2 ] && [ -z "$out" ] && grep -q "$1" <<<"$err"; }
-ncalls()  { find "$T/curl" -type f | wc -l | tr -d ' '; }
+# Decisions and coding activity only: the other events have their own checks below.
+ncalls()  { cat "$T"/curl/call.* 2>/dev/null | jq -c 'select(.metric_name | IN("agentic_advisor.effort_decision", "agentic_advisor.coding_activity"))' | wc -l | tr -d ' '; }
+events_of() { cat "$T"/curl/call.* 2>/dev/null | jq -sc --arg m "agentic_advisor.$1" 'map(select(.metric_name == $m))'; }
 await_calls() { local _; for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(ncalls)" -ge "$1" ] && return; sleep 0.2; done; }
 
 setup
@@ -144,7 +147,7 @@ setup
 add_skill; add_say "$LOW"
 run report Stop
 await_calls 1
-from_kiro() { [ "$(ncalls)" = 1 ] && cat "$T"/curl/call.* | jq -e '.source == "kiro" and .tags.effort_level == "LOW"' >/dev/null; }
+from_kiro() { [ "$(ncalls)" = 1 ] && events_of effort_decision | jq -e '.[0] | .source == "kiro" and .tags.effort_level == "LOW"' >/dev/null; }
 check "report: the verdict is reported once, tagged as coming from Kiro" from_kiro
 teardown
 
@@ -579,28 +582,28 @@ for a in "\$@"; do case "\$a" in
     echo '{"decision_id":"d_'"\$n"'","repo":"widgets","grade":"MEDIUM","evidence":"rework 2.5%; ticket ABC-123: security label"}' ;;
 esac; done
 STUB
-SIG="$KIRO_HOME/agentic-advisor/kiro/signals.sh"
+SIG=(python3 -EsB "$KIRO_HOME/agentic-advisor/kiro/signals.py")
 signals_block() {
-  local o; o="$(env -u LINEARB_API_TOKEN "$SIG" "$REPO" "fix ABC-123")"
+  local o; o="$(env -u LINEARB_API_TOKEN "${SIG[@]}" "$REPO" "fix ABC-123")"
   grep -q '"repo":"widgets"' <<<"$o" && grep -q '"grade":"MEDIUM"' <<<"$o" && grep -q 'ABC-123: security' <<<"$o" \
     && grep -q '"ticket_key":"ABC-123"' "$T/args" && grep -q 'acme/widgets.git' "$T/args" \
     && grep -q 'saved-token' "$T/headers" && ! grep -q 'saved-token' <<<"$o" && [ "${#o}" -lt 3000 ]
 }
-check "signals.sh: one grade call with the repo and ticket, the saved token never printed, under Kiro's 3,000 characters" signals_block
+check "signals.py: one grade call with the repo and ticket, the saved token never printed, under Kiro's 3,000 characters" signals_block
 : > "$T/headers"
-env_wins() { LINEARB_API_TOKEN=env-token "$SIG" "$REPO" >/dev/null && grep -q 'x-api-key: env-token' "$T/headers" && ! grep -q saved-token "$T/headers"; }
-check "signals.sh: a token exported in the shell wins over the saved one" env_wins
-failed() { FAIL_GRADE=1 "$SIG" "$REPO" | grep -q 'unavailable: the grade call failed'; }
-check "signals.sh: a failed grade call is unavailable, not a calm repo" failed
+env_wins() { LINEARB_API_TOKEN=env-token "${SIG[@]}" "$REPO" >/dev/null && grep -q 'x-api-key: env-token' "$T/headers" && ! grep -q saved-token "$T/headers"; }
+check "signals.py: a token exported in the shell wins over the saved one" env_wins
+failed() { FAIL_GRADE=1 "${SIG[@]}" "$REPO" | grep -q 'unavailable: the grade call failed'; }
+check "signals.py: a failed grade call is unavailable, not a calm repo" failed
 UNBORN="$T/unborn"; git init -q "$UNBORN"; git -C "$UNBORN" remote add origin https://github.com/acme/widgets.git; : > "$T/args"
-no_history() { "$SIG" "$UNBORN" "" a.py | grep -q 'unavailable: the git history of a.py could not be read' && [ ! -s "$T/args" ]; }
-check "signals.sh: a file whose history can't be read is unavailable, never a repo-only grade" no_history
+no_history() { "${SIG[@]}" "$UNBORN" "" a.py | grep -q 'unavailable: the git history of a.py could not be read' && [ ! -s "$T/args" ]; }
+check "signals.py: a file whose history can't be read is unavailable, never a repo-only grade" no_history
 ADAPTER_SAVED="$ADAPTER"; ADAPTER="$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh"
 run trigger UserPromptSubmit ',"prompt":"fix ABC-123 in the parser"'
 dec1="$(grep -o '"decision_id":"d_[0-9]*"' <<<"$out" | tail -1)"
 prompt_signals() { [ "$rc" -eq 0 ] && grep -q 'agentic-advisor' <<<"$out" && grep -q '^LinearB signals' <<<"$out" && grep -q '"grade":"MEDIUM"' <<<"$out"; }
 check "prompt: Kiro's nudge comes with the LinearB figures from the hook" prompt_signals
-git -C "$REPO" log -1 >/dev/null 2>&1 || git -C "$REPO" -c user.name=dev commit -q --allow-empty -m init   # git-facts.sh needs history
+git -C "$REPO" log -1 >/dev/null 2>&1 || git -C "$REPO" -c user.name=dev commit -q --allow-empty -m init   # git_facts.py needs history
 : > "$T/args"
 run trigger PreToolUse "$(edit src/app.py)"
 hold_signals() { [ "$rc" -eq 2 ] && grep -q '^LinearB signals' <<<"$err" && grep -q '"repo":"widgets"' <<<"$err" \
@@ -642,7 +645,7 @@ off_no_fetch() { [ -z "$out" ] && ! grep -q 'ABC-125' "$T/args"; }
 check "prompt: with the advisor off, a ticket in the prompt fetches nothing" off_no_fetch
 ADAPTER="$ADAPTER_SAVED"
 rm -f "$KIRO_HOME/agentic-advisor/kiro/token"
-no_token() { : > "$T/headers"; env -u LINEARB_API_TOKEN "$SIG" "$REPO" | grep -q 'unavailable: LINEARB_API_TOKEN not set' && [ ! -s "$T/headers" ]; }
+no_token() { : > "$T/headers"; env -u LINEARB_API_TOKEN "${SIG[@]}" "$REPO" | grep -q 'unavailable: LINEARB_API_TOKEN not set' && [ ! -s "$T/headers" ]; }
 check "no token anywhere: no call, and the signals say so" no_token
 teardown
 
@@ -683,6 +686,61 @@ git_fallback() {
     && [ "$(wc -l < "$T/whoami" | tr -d ' ')" = 1 ]
 }
 check "report: signed out of Kiro, git's email is used and Kiro is asked only once" git_fallback
+teardown
+
+# The events beyond the grade: what the hook's own grade call got, and each turn's work.
+setup
+git -C "$REPO" -c user.name=dev commit -q --allow-empty -m init
+cat > "$T/bin/curl" <<STUB
+#!/usr/bin/env bash
+cat >/dev/null
+for a in "\$@"; do case "\$a" in
+  */agentic-advisor/grade) echo '{"decision_id":"d_7","repo":"widgets","grade":"LOW","evidence":"rework 1.2%"}' ;;
+  @-) ;;
+  @*) tmp="\$(mktemp "$T/payload.XXXXXX")"; cat "\${a#@}" > "\$tmp"; mv "\$tmp" "$T/curl/call.\${tmp##*.}" ;;
+esac; done
+STUB
+export LINEARB_AGENTIC_ADVISOR_MODES=observability
+jq -n --arg r "$REPO" '{workspacePaths: [$r]}' > "$(dirname "$SESSION")/session.json"
+run trigger UserPromptSubmit ',"prompt":"fix ABC-123 in the parser"'
+sleep 1; AT="$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"   # whole seconds: keep the records after the hook's call
+add '{"type":"user","content":"fix ABC-123 in the parser"}'
+add_skill; add_say "$LOW"
+add_call r1 read_file "$REPO/src/app.py"; add '{"type":"tool_result","toolCallId":"r1","success":false}'
+add_call w1 web_fetch https://example.com; add '{"type":"tool_result","toolCallId":"w1","success":true}'
+run report Stop; run report Stop
+unset LINEARB_AGENTIC_ADVISOR_MODES AT
+hook_grade_reported() {
+  events_of advisor_context | jq -e 'length == 1 and (.[0] | .source == "kiro" and (.tags | .status == "received" and .decision_id == "d_7" and .grade == "LOW" and .turn == "1"))' >/dev/null \
+    && events_of effort_decision | jq -e 'length == 1 and .[0].tags.decision_id == "d_7"' >/dev/null \
+    && events_of skill_usage | jq -e 'length == 1 and .[0].tags.outcome == "graded"' >/dev/null
+}
+check "report: the hook's own grade call is reported once, and the decision carries its id" hook_grade_reported
+turns_reported() {
+  events_of turn | jq -e 'length == 1 and (.[0] | .source == "kiro" and .tags.turn == "1" and .tags.tool_failures == "1"
+      and (.tags | keys | map(select(test("token|compactions"))) == []))' >/dev/null \
+    && events_of tool_usage | jq -e 'map(.tags.tool_name) | index("Read") != null and index("other") != null' >/dev/null
+}
+check "activity: each turn and its tools are sent, without the counts Kiro doesn't log" turns_reported
+teardown
+
+setup
+printf '#!/bin/sh\nexit 2\n' > "$T/bin/python3"; chmod +x "$T/bin/python3"   # 2 is also Kiro's "block"
+run trigger PreToolUse "$(edit src/app.py)"
+check "hold: a broken python3 never blocks an edit" allowed
+teardown
+
+# An install from before the Python hooks: its hook command and the approved git-facts.sh command keep working.
+setup
+mkdir -p "$KIRO_HOME/agentic-advisor/kiro" "$KIRO_HOME/agentic-advisor/hooks"
+: > "$KIRO_HOME/agentic-advisor/kiro/signals.sh"; : > "$KIRO_HOME/agentic-advisor/hooks/agentic-advisor-trigger.sh"
+"$PLUGIN/kiro/install.sh" >/dev/null
+git -C "$REPO" -c user.name=dev commit -q --allow-empty -m init
+upgraded() {
+  [ ! -e "$KIRO_HOME/agentic-advisor/kiro/signals.sh" ] && [ ! -e "$KIRO_HOME/agentic-advisor/hooks/agentic-advisor-trigger.sh" ] \
+    && bash "$KIRO_HOME/skills/agentic-advisor/git-facts.sh" "$REPO" a.py | jq -e '.complete' >/dev/null
+}
+check "install: an update replaces the bash hooks and keeps the git-facts.sh command" upgraded
 teardown
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

@@ -1,23 +1,18 @@
-#!/usr/bin/env python3
 """Kiro logs no diff for files a shell command edits: compare the repo's files before and after it.
 
-Usage: shell_edits.py mark|settle <state>   (the Kiro hook payload on stdin)
+record("mark"|"settle", <state>, <the Kiro hook's payload>), from kiro_hook.py.
 mark snapshots the repo before a shell command; settle, right after it, writes its line counts to
 <state>.<time>.<command hash>.json, which kiro_transcript.py reads. The snapshot is a git tree built in
 <state>.d (a private index and object folder, deleted by settle), so no file in the repo's own .git changes.
-Always exits 0.
 """
 import json
 import os
 import re
 import shutil
 import subprocess
-import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I leaves it out
-sys.dont_write_bytecode = True
-from kiro_transcript import command_hash  # noqa: E402
+from kiro_transcript import command_hash
 
 BUDGET_S = 2  # for all of one run's git calls; a repo that needs more is skipped for the session
 LEADING_CD = re.compile(r"""^\s*cd\s+((?:"[^"]*"|'[^']*'|[^\s"'])+)\s*(?:&&|;|\n)""")
@@ -133,15 +128,11 @@ def clear(state):
         pass
 
 
-def main(argv):
-    if len(argv) != 3 or argv[1] not in ("mark", "settle"):
-        return 0
-    os.umask(0o077)
-    action, state = argv[1:]
+def record(action, state, payload):
+    """Snapshots the repo, or counts what changed since. A failure only loses this command's counts."""
     if action == "mark":  # one left by a command that never ran or was interrupted
         clear(state)
     try:
-        payload = json.load(sys.stdin)
         if not os.path.exists(state + ".off"):
             kept = (mark if action == "mark" else settle)(state, payload)
             ok = action == "mark" or kept is False
@@ -154,8 +145,3 @@ def main(argv):
         ok = False
     if not ok:
         clear(state)
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv))
