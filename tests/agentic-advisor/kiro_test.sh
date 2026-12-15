@@ -168,6 +168,23 @@ activity() {
 check "activity: an edit's lines come from Kiro's snapshots, tagged as Kiro" activity
 teardown
 
+# Kiro logs no diff for a shell command's edits: git counts them around the command.
+setup
+add_skill; add_say "$LOW"
+mkdir -p "$REPO/src"; printf 'a\nb\nc\n' > "$REPO/src/app.py"
+git -C "$REPO" add src/app.py; git -C "$REPO" -c user.name=dev -c user.email=d@x commit -q -m base
+SHCMD="perl -pi -e 's/b/B/' src/app.py; echo d >> src/app.py; printf 'x\ny\n' > src/new.py"
+run trigger PreToolUse "$(jq -cn --arg c "$SHCMD" '{tool_name: "execute_bash", tool_input: {command: $c}} | tojson | .[1:-1] | ",\(.)"' -r)"
+(cd "$REPO" && eval "$SHCMD")
+add "$(jq -cn --arg c "$SHCMD" '{type:"tool_call",toolCallId:"s1",toolName:"execute_bash",args:{command:$c}}')"
+add '{"type":"tool_result","toolCallId":"s1","success":true}'
+LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
+await_calls 2
+shell_lines() { activity_events | jq -e '.[0].tags | .shell_lines_added == "4" and .shell_lines_deleted == "1"
+  and .ai_lines_added == "0" and .lines_added_total == "4" and .files_touched == "2"' >/dev/null; }
+check "activity: lines a shell command changes are counted from git, new files included" shell_lines
+teardown
+
 setup
 add_skill; add_say "$LOW"
 add_edit src/app.py $'a\n' $'b\n'
@@ -388,7 +405,8 @@ cat > "$T/bin/curl" <<STUB
 cat >> "$T/headers"; echo "\$*" >> "$T/args"
 for a in "\$@"; do case "\$a" in
   */agentic-advisor/grade) [ -n "\${FAIL_GRADE:-}" ] && exit 22
-    echo '{"decision_id":"d_1","repo":"widgets","grade":"MEDIUM","evidence":"rework 2.5%; ticket ABC-123: security label"}' ;;
+    echo x >> "$T/ncalls"; n="\$(wc -l < "$T/ncalls" | tr -d ' ')"   # a fresh decision_id per call
+    echo '{"decision_id":"d_'"\$n"'","repo":"widgets","grade":"MEDIUM","evidence":"rework 2.5%; ticket ABC-123: security label"}' ;;
 esac; done
 STUB
 SIG="$KIRO_HOME/agentic-advisor/kiro/signals.sh"
@@ -409,6 +427,7 @@ no_history() { "$SIG" "$UNBORN" "" a.py | grep -q 'unavailable: the git history 
 check "signals.sh: a file whose history can't be read is unavailable, never a repo-only grade" no_history
 ADAPTER_SAVED="$ADAPTER"; ADAPTER="$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh"
 run trigger UserPromptSubmit ',"prompt":"fix ABC-123 in the parser"'
+dec1="$(grep -o '"decision_id":"d_[0-9]*"' <<<"$out" | tail -1)"
 prompt_signals() { [ "$rc" -eq 0 ] && grep -q 'agentic-advisor' <<<"$out" && grep -q '^LinearB signals' <<<"$out" && grep -q '"grade":"MEDIUM"' <<<"$out"; }
 check "prompt: Kiro's nudge comes with the LinearB figures from the hook" prompt_signals
 git -C "$REPO" log -1 >/dev/null 2>&1 || git -C "$REPO" -c user.name=dev commit -q --allow-empty -m init   # git-facts.sh needs history
@@ -416,7 +435,7 @@ git -C "$REPO" log -1 >/dev/null 2>&1 || git -C "$REPO" -c user.name=dev commit 
 run trigger PreToolUse "$(edit src/app.py)"
 hold_signals() { [ "$rc" -eq 2 ] && grep -q '^LinearB signals' <<<"$err" && grep -q '"repo":"widgets"' <<<"$err" \
   && grep -q '"files":\["src/app.py"\],"git":{"complete":' "$T/args" \
-  && grep -q '"decision_id":"d_1","ticket_key":"ABC-123"' "$T/args"; }
+  && [ -n "$dec1" ] && grep -q "$dec1"',"ticket_key":"ABC-123"' "$T/args"; }
 check "hold: an edit held for the grade gets the LinearB figures, with the file's git counts and the prompt's ticket and decision_id" hold_signals
 : > "$T/headers"
 run trigger PreToolUse "$(edit src/app.py)"
@@ -425,8 +444,8 @@ check "hold: the figures are fetched once per session (the prompt's fetch is reu
 OTHER="$T/other"; git init -q "$OTHER"; git -C "$OTHER" remote add origin https://github.com/acme/other.git; : > "$T/args"
 git -C "$OTHER" -c user.name=dev -c user.email=dev@example.com commit -q --allow-empty -m init
 run trigger PreToolUse "$(edit src/app.py | sed "s#$REPO/src/app.py#$OTHER/x.py#")"
-hold_other_repo() { [ "$rc" -eq 2 ] && grep -q 'acme/other.git' "$T/args"; }
-check "hold: an edit in another repo gets that repo's figures" hold_other_repo
+hold_other_repo() { [ "$rc" -eq 2 ] && grep -q 'acme/other.git' "$T/args" && grep -q "$dec1"',"ticket_key":"ABC-123"' "$T/args"; }
+check "hold: an edit in another repo gets that repo's figures, with the task's ticket and decision_id" hold_other_repo
 : > "$T/headers"
 run trigger UserPromptSubmit ',"prompt":"what does this repo do?"'
 no_fetch() { [ -z "$out" ] && [ ! -s "$T/headers" ]; }
@@ -438,6 +457,12 @@ check "prompt: a later prompt naming another ticket gets its figures without a s
 run trigger PreToolUse "$(edit src/app.py)"
 new_task_file() { [ "$rc" -eq 2 ] && grep -q '"files":\["src/app.py"\]' "$T/args" && grep -q '"ticket_key":"ABC-124"' "$T/args"; }
 check "hold: after a new prompt, the same file is graded again for the new task, not reused" new_task_file
+KD="$XDG_CACHE_HOME/agentic-advisor/kiro"
+had_state() { [ -s "$KD/$SID.task" ] && compgen -G "$KD/$SID.signals.*.*" >/dev/null; }
+check "state: the task's ticket and decision_id, and its file grades, are kept for its held edits" had_state
+run trigger UserPromptSubmit ',"prompt":"now refactor the lexer"'
+ticketless_task() { [ ! -e "$KD/$SID.task" ] && ! compgen -G "$KD/$SID.signals.*.*" >/dev/null && compgen -G "$KD/$SID.signals.*" >/dev/null; }
+check "prompt: a new task without a ticket drops the last task's file grades, ticket and decision_id" ticketless_task
 : > "$T/args"
 LINEARB_AGENTIC_ADVISOR_ENABLED=false run trigger UserPromptSubmit ',"prompt":"fix ABC-125"' "sess_offsession1"
 off_no_fetch() { [ -z "$out" ] && ! grep -q 'ABC-125' "$T/args"; }

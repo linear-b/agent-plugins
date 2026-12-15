@@ -360,7 +360,9 @@ def build_payloads(
     primary = session_repo if session_repo in active else ""
     if not primary and active:
         primary = max(active, key=lambda r: active[r].counts["ai_lines_added"] + active[r].counts["shell_lines_added"])
-    if not primary and urls.get(session_repo) and (tokens or session.get("turns")):
+    # A window with no turn, tool call, edit or token used (e.g. a SessionEnd right after a Stop) sends nothing
+    used = any(any(c.values()) for c in tokens.values())
+    if not primary and urls.get(session_repo) and (used or session.get("turns") or session.get("tool_calls")):
         primary = session_repo
         active[primary] = Repo()
 

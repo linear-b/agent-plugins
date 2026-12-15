@@ -51,6 +51,17 @@ if [ -n "$src" ] && command -v python3 >/dev/null 2>&1 && (umask 077; mkdir -p "
   if [ "$1" = "report" ]; then out="$dir/$sid.full.jsonl"; extra=--patches; else out="$dir/$sid.jsonl"; extra=""; fi
   safe_file "$out" && safe_file "$out.lock" && safe_file "$out.state" || out=""
 fi
+# Kiro logs no diff for a shell command's edits: git counts the tree around each one, for coding activity
+shs="$dir/$sid.shell"
+if [ -n "$out" ] && safe_file "$shs.pending" && safe_file "$shs.jsonl"; then
+  if [ "$event" = "PreToolUse" ] && [ "$tool" = "Bash" ]; then
+    cmd="$(jq -r '.tool_input.command // empty' <<<"$input" 2>/dev/null)"
+    cwd0="$(jq -r '.cwd // "."' <<<"$input" 2>/dev/null)"
+    [ -z "$cmd" ] || (umask 077; python3 -I "$here/shell_edits.py" mark "$shs" "$cwd0" "$cmd") 2>/dev/null
+  elif [ -e "$shs.pending" ]; then
+    (umask 077; python3 -I "$here/shell_edits.py" settle "$shs") 2>/dev/null
+  fi
+fi
 if [ -n "$out" ]; then
   # shellcheck disable=SC2086  # $extra is one flag or nothing
   (umask 077; python3 -I "$here/kiro_transcript.py" "$src" "$out" $extra) 2>/dev/null && transcript="$out"
@@ -92,7 +103,7 @@ fi
 # The LinearB figures for this repo: the hook holds the token, never the model. A prompt fetches them
 # (its ticket may differ) and saves them for this session's holds; a held edit also sends its file's git counts.
 signals() { # $1 = fetch|cached, $2 = prompt
-  local cwd sf base fp at r rel="" tk="" dec=""; cwd="$(jq -r '.cwd // "."' <<<"$input" 2>/dev/null)"; at="$cwd"
+  local cwd sf fp at r rel="" tk="" dec=""; cwd="$(jq -r '.cwd // "."' <<<"$input" 2>/dev/null)"; at="$cwd"
   # A held edit is graded for the edited file's repo, which may not be the session's.
   fp="$(jq -r '.tool_input.file_path // empty' <<<"$payload" 2>/dev/null)"
   if [ -n "$fp" ]; then
@@ -101,7 +112,7 @@ signals() { # $1 = fetch|cached, $2 = prompt
     while [ ! -d "$at" ] && [ "$at" != / ] && [ "$at" != . ]; do at="$(dirname "$at")"; done   # a new file's folder may not exist yet
   fi
   r="$(git -C "$at" rev-parse --show-toplevel 2>/dev/null)" && cwd="$r"
-  sf="$dir/$sid.signals.$(printf '%s' "$cwd" | cksum | cut -d' ' -f1)"; base="$sf"
+  sf="$dir/$sid.signals.$(printf '%s' "$cwd" | cksum | cut -d' ' -f1)"
   # A held edit's file is graded too, from its local git counts; saved per file, so a repeated hold reuses it.
   # git gives the path inside the repo, so a symlinked folder (macOS /var) still matches
   if [ -n "$fp" ] && [ -n "$r" ] && [ "${fp#"$at"/}" != "$fp" ]; then
@@ -109,14 +120,17 @@ signals() { # $1 = fetch|cached, $2 = prompt
     sf="$sf.$(printf '%s' "$rel" | cksum | cut -d' ' -f1)"
   fi
   if [ "$1" = cached ] && [ -n "$out" ] && safe_file "$sf" && [ -s "$sf" ]; then cat "$sf"; return; fi
-  # A new prompt is a new task: its file grades are fetched again, not reused from the last task
-  [ "$1" = fetch ] && [ -n "$out" ] && rm -f "$base".*
-  # A held edit's call keeps the task's ticket and decision_id, from the prompt's block
-  if [ -n "$rel" ] && [ -n "$out" ] && safe_file "$base" && [ -s "$base" ]; then
-    tk="$(tail -1 "$base" | jq -r '.ticket // empty' 2>/dev/null)"; dec="$(tail -1 "$base" | jq -r '.decision_id // empty' 2>/dev/null)"
+  # A held edit's call keeps the current task's ticket and decision_id, in any repo
+  if [ -n "$rel" ] && [ -n "$out" ] && safe_file "$task" && [ -s "$task" ]; then
+    tk="$(jq -r '.ticket // empty' "$task" 2>/dev/null)"; dec="$(jq -r '.decision_id // empty' "$task" 2>/dev/null)"
   fi
   bash "$here/signals.sh" "$cwd" "${2:-}" "$rel" "$tk" "$dec" 2>/dev/null | { if [ -n "$out" ] && safe_file "$sf"; then (umask 077; tee "$sf"); else cat; fi; }
+  # The prompt's figures name the task for its held edits
+  if [ "$1" = fetch ] && [ -n "$out" ] && safe_file "$sf" && safe_file "$task"; then
+    (umask 077; tail -1 "$sf" | jq -c 'select(type == "object") | {ticket, decision_id}' > "$task" 2>/dev/null)
+  fi
 }
+task="$dir/$sid.task"
 res="$(bash "$target" <<<"$payload" 2>/dev/null)"
 # A hold becomes Kiro's block: the reason goes to the model on stderr.
 reason="$(jq -r 'select(.hookSpecificOutput.permissionDecision? == "deny") | .hookSpecificOutput.permissionDecisionReason // empty' <<<"$res" 2>/dev/null)"
@@ -128,6 +142,8 @@ if [ -n "$reason" ]; then
 fi
 # Kiro adds a prompt hook's stdout to the model's context; its other hooks have no context channel.
 if [ "$event" = "UserPromptSubmit" ]; then
+  # Every prompt is a new task: no file grade, ticket or decision_id carries over from the last one
+  [ -z "$out" ] || { rm -f "$task"; for f in "$dir/$sid".signals.*.*; do [ -f "$f" ] && rm -f "$f"; done; }
   ctx="$(jq -r '.hookSpecificOutput.additionalContext // empty' <<<"$res" 2>/dev/null)"
   prompt="$(jq -r '.prompt // empty' <<<"$input")"
   # The nudge comes once per session; a later prompt naming a ticket still gets that ticket's figures,

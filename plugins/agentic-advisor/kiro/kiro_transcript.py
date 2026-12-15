@@ -98,10 +98,11 @@ def _branch(cwd):
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() != "HEAD" else ""
 
 
-def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False, after=""):
+def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False, after="", shell=None):
     """Kiro records -> Claude records. `calls` and `done` carry tool calls across runs (updated in place).
     `sidechain` marks a subagent's records, as Claude Code does, so they count edits but not turns or time.
-    `after` skips records up to that timestamp (already written before Kiro rewrote the file)."""
+    `after` skips records up to that timestamp (already written before Kiro rewrote the file).
+    `shell`: command -> its line changes in run order, from shell_edits.py (consumed in place)."""
     for raw in lines:
         try:
             rec = json.loads(raw)
@@ -151,6 +152,11 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
             result = {"type": "tool_result", "tool_use_id": tid, "content": "" if ok else text, "is_error": not ok}
             out = {**base, "type": "user", "message": {"role": "user", "content": [result]}}
             name, args = calls[tid]
+            ran = (shell or {}).get(str(args.get("command") or ""))
+            edits = ran.pop(0) if name == "Bash" and ran else []
+            if ok and edits:
+                diff = [{"filePath": e["filePath"], "hunks": [{"lines": ["+"] * e["added"] + ["-"] * e["deleted"]}]} for e in edits]
+                out["toolUseResult"] = {"bashEditDiff": {"files": diff}}
             if ok and patches and name in ("Edit", "Write") and p.get("filePath"):
                 out["toolUseResult"] = {
                     "filePath": p["filePath"],
@@ -206,6 +212,23 @@ def _new_lines(path, offset):
     return data[:end].decode("utf-8", "replace").split("\n")[:-1], offset + end
 
 
+def _load_shell(path):
+    """shell_edits.py's log -> command -> [its file edits, per run in order]."""
+    runs = {}
+    try:
+        with open(path) as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                    files = [e for e in r["files"] if isinstance(e.get("added"), int) and isinstance(e.get("deleted"), int)]
+                    runs.setdefault(str(r["command"]), []).append(files)
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+    except OSError:
+        pass
+    return runs
+
+
 def main(argv):
     if len(argv) < 3:
         return 1
@@ -231,12 +254,15 @@ def main(argv):
         offsets, calls, done, last = _load_state(out + ".state", out, session_dir)
         fresh = not offsets
         branch = _branch(cwd) if patches and cwd else ""  # coding activity tags the branch and its ticket
+        shell_file = out[: -len(".full.jsonl")] + ".shell.jsonl" if patches and out.endswith(".full.jsonl") else ""
+        shell = _load_shell(shell_file)
         chunk = []
         for name in _sources(session_dir):
             start = offsets.get(name, 0)
             lines, offsets[name] = _new_lines(os.path.join(session_dir, name), start)
             records = convert(lines, session_dir, cwd, os.path.basename(session_dir), patches, calls, done,
-                              branch, sidechain=name != "messages.jsonl", after=last.get(name, "") if start == 0 else "")
+                              branch, sidechain=name != "messages.jsonl", after=last.get(name, "") if start == 0 else "",
+                              shell=shell)
             for raw in reversed(lines):  # newest timestamp read from this file, for a later rewrite
                 try:
                     last[name] = max(last.get(name, ""), str(json.loads(raw).get("timestamp") or ""))
@@ -244,6 +270,10 @@ def main(argv):
                 except (ValueError, AttributeError):
                     continue
             chunk.extend(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in records)
+        if shell_file and os.path.exists(shell_file):  # keep only commands whose result hasn't been read yet
+            left = [{"command": c, "files": e} for c, runs in shell.items() for e in runs]
+            with open(shell_file, "w") as f:
+                f.write("".join(json.dumps(r) + "\n" for r in left))
         with open(out, "w" if fresh else "a", encoding="utf-8") as f:
             f.write("".join(chunk))
         state = {

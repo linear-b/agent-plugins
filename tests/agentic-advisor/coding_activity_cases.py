@@ -251,6 +251,16 @@ def test_session_counts_go_to_a_repo_that_is_reported():
     assert [(p["tags"]["repo"], p["tags"]["turns"]) for p in payloads] == [("repo-a", "1")]
 
 
+def test_an_empty_window_sends_nothing_but_tokens_alone_do():
+    end = [{"type": "user", "cwd": A, "message": {"content": "<command-name>/exit</command-name>"}}]
+    zero = {"type": "assistant", "cwd": A, "message": {"id": "m0", "model": "<synthetic>", "usage": {"output_tokens": 0}, "content": []}}
+    used = {"type": "assistant", "cwd": A, "message": {"id": "m1", "model": "claude-x", "usage": {"output_tokens": 3}, "content": []}}
+
+    assert ca.build_payloads(*ca.collect(end, fake_root), git=fake_git) == []
+    assert ca.build_payloads(*ca.collect(end + [zero], fake_root), git=fake_git) == []
+    assert [p["tags"]["tokens_output"] for p in ca.build_payloads(*ca.collect([used], fake_root), git=fake_git)] == ["3"]
+
+
 def test_file_types_count_each_file_once():
     edit = tool_result("e1", {"filePath": f"{A}/x.py", "structuredPatch": patch("+a")})
     payloads = ca.build_payloads(*ca.collect([edit, edit, edit], fake_root), git=fake_git)
