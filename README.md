@@ -113,7 +113,7 @@ See the [plugin README](plugins/agentic-advisor) for triggers, the full grading 
 
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) with plugin support
 - A [LinearB](https://linearb.io) account and an org API token (`LINEARB_API_TOKEN`). See [Generating a LinearB API Token](https://linearb.helpdocs.io/article/79fmogrxw3-how-to-generate-release-api-tokens)
-- `git`, `curl` and `jq` on your `PATH`; `python3` is optional (enables token accounting)
+- `git`, `curl`, `jq` and Python 3.9 or newer (`python3`) on your `PATH`, on macOS or Linux (on Windows, use WSL)
 - macOS or Linux
 
 ## Configuration
