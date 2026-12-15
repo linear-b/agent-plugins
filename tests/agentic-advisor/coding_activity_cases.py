@@ -134,7 +134,7 @@ def test_many_git_options_do_not_slow_the_match():
     for option in ("--ab ", "-C ", "-c -C ", "--ab=x ", "--git-dir ", "-C $(x ", "-c 'a' ", '-c "a ', "-c a=$x"):
         shell = ca.ShellCommand("git " + option * 200 + "x", A)
         assert not shell.rewrites_tree and shell.commit_dir and shell.pr_dir
-    for part in ("(", "cd ", "cd x;", "A=$A;", "'", "$(", "(cd x) ", "\n"):
+    for part in ("(", "cd ", "cd x;", "A=$A;", "'", "$(", "(cd x) ", "\n", "A=b\n"):
         shell = ca.ShellCommand(part * 2000 + "git commit", A)
         assert shell.commit_dir is not None and shell.pr_dir is not None
         shell.possible_commit_dirs

@@ -5,12 +5,12 @@ import re
 
 # Only where a command starts, so a word inside a quoted script or string doesn't match.
 START = r"(?:^|[;&|(\n])[^\S\n]*(?:(?:then|do|else|\{)\s+)?"
-VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s"'])+"""
-WORD = r"""(?:"[^"]*"|'[^']*'|\\.|[^\s;&|()"'\\])+"""  # a VALUE that ends where the command does
+VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s"';&|])+"""
+WORD = r"""(?:"[^"]*"|'[^']*'|\\.|[^\s;&|()"'\\])+"""  # a VALUE that also ends at a parenthesis
 WITH_VALUE = r"(?:-[cC]|--git-dir|--work-tree|--namespace)\s"  # each option matches one way only, or this backtracks
 OPTION = rf"(?:{WITH_VALUE}\s*{VALUE}|(?!{WITH_VALUE})-[\w-]+(?:={VALUE})?)\s+"
 # Env vars before git and options before the subcommand (`GIT_PAGER=cat git --no-pager -C x stash pop`) are skipped.
-ENV = rf"(?:\w+=(?:{VALUE})?\s+)*"
+ENV = rf"(?:\w+=(?:{VALUE})?[^\S\n]+)*"  # on one line: reading on into the next ones gets slow
 GIT = START + ENV + rf"git\s+(?:{OPTION})*"
 
 
