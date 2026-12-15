@@ -45,7 +45,7 @@ teardown() { rm -rf "$T" 2>/dev/null || { sleep 0.5; rm -rf "$T"; }; }   # a bac
 
 # Kiro session records, as Kiro V3 writes them.
 # Timestamps keep rising across a rewrite, as Kiro's do.
-add() { N=$((N+1)); printf '{"id":"%s","timestamp":"2026-01-01T00:%02d:%02dZ","payload":%s}\n' "$RANDOM" $((N/60)) $((N%60)) "$1" >> "$SESSION"; }
+add() { N=$((N+1)); printf '{"id":"%s","timestamp":"%s","payload":%s}\n' "$RANDOM" "${AT:-$(printf '2026-01-01T00:%02d:%02dZ' $((N/60)) $((N%60)))}" "$1" >> "$SESSION"; }
 add_skill()     { add '{"type":"tool_call","toolCallId":"t1","toolName":"load_resource","args":{"id":"skill::agentic-advisor"}}'; }
 add_skill_v2()  { add '{"type":"tool_call","toolCallId":"t2","toolName":"disclose_context","args":{"name":"agentic-advisor"},"kind":"other"}'; }
 add_say()       { add "$(jq -cn --arg t "$1" '{type:"assistant",operationType:"Say",content:$t}')"; }
@@ -240,6 +240,38 @@ git init -q "$T/other repo"; git -C "$T/other repo" remote add origin https://gi
 sh_run "cd '$T/other repo' && echo x > a.py"
 other_repo() { run report Stop; await_calls 2; activity_events | jq -e 'map(select(.tags.repo == "other"))[0].tags.shell_lines_added == "1"' >/dev/null; }
 check "shell edits: a cd to a quoted folder with a space counts in that repo" other_repo
+teardown
+
+# Lines of a commit come from git, for the time between Kiro's records of the command's start and end.
+commit_run() { # $1 command, $2 the folder argument of Kiro's shell tool
+  local now='date -u +%Y-%m-%dT%H:%M:%S.000Z'
+  AT="$($now)" add "$(jq -cn --arg c "$1" --arg d "$2" '{type:"tool_call",toolCallId:"c1",toolName:"execute_bash",args:{command:$c,cwd:$d}}')"
+  (cd "$2" && eval "$1") >/dev/null 2>&1
+  AT="$($now)" add '{"type":"tool_result","toolCallId":"c1","success":true}'
+}
+commit_setup() {
+  GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" shell_setup   # git's log has whole seconds: keep it out of the command's
+  git init -q "$T/other"; git -C "$T/other" remote add origin https://github.com/acme/other.git
+  git -C "$T/other" config user.name dev; git -C "$T/other" config user.email dev@example.com
+  printf 'a\nb\n' > "$T/other/a.py"; git -C "$T/other" add .
+  GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" git -C "$T/other" commit -q -m base   # before the command
+}
+committed() {
+  run report Stop; await_calls 2
+  activity_events | jq -e 'map(select(.tags.commits != "0")) | length == 1 and (.[0] | .value == 0 and (.tags
+    | .repo == "other" and .commits == "1" and .committed_lines_added == "2" and .committed_lines_deleted == "1"))' >/dev/null
+}
+commit_setup
+commit_run "set -e
+cd '$T/other'
+printf 'a\nB\nc\n' > a.py
+git commit -qam more" "$REPO"
+check "commits: lines committed in another repo are counted there" committed
+teardown
+
+commit_setup
+commit_run "printf 'a\nB\nc\n' > a.py; git commit -qam more" "$T/other"
+check "commits: the shell tool's own folder argument is followed" committed
 teardown
 
 shell_setup

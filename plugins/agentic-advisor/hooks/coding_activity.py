@@ -16,6 +16,10 @@ import time
 import uuid
 from collections import Counter, defaultdict
 
+sys.dont_write_bytecode = True  # no __pycache__ in the installed plugin
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I leaves the script's folder out
+from shell_command import ShellCommand  # noqa: E402
+
 METRIC_NAME = "agentic_advisor.coding_activity"
 SOURCE = os.environ.get("AGENTIC_ADVISOR_SOURCE") or "claude-code"  # the Kiro adapter sets "kiro"
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -23,38 +27,9 @@ SUBAGENT_TOOLS = {"Task", "Agent"}
 REJECTED = ("User rejected tool use", "doesn't want to proceed with this tool use")
 HOOK_BLOCKED = "hook error"  # a hook denied the call before anyone saw it: not a proposed edit
 INTERRUPTED = "[Request interrupted by user"  # Esc mid-turn; Claude Code records it as a user message
-# Files a checkout, stash or merge rewrites are not the agent's writing.
-# `git` only where a command starts, so the word inside a quoted script or string doesn't match.
-# Env vars before it and options before the subcommand (`GIT_PAGER=cat git --no-pager -C x stash pop`) are skipped.
-_VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s"'])+"""
-_WITH_VALUE = r"(?:-[cC]|--git-dir|--work-tree|--namespace)\s"  # each option matches one way only, or this backtracks
-_OPTION = rf"(?:{_WITH_VALUE}\s*{_VALUE}|(?!{_WITH_VALUE})-[\w-]+(?:={_VALUE})?)\s+"
-_GIT = rf"(?:^|[;&|(\n])\s*(?:\w+=(?:{_VALUE})?\s+)*git\s+(?:{_OPTION})*"
-GIT_TREE_OP = re.compile(
-    _GIT + r"(?:checkout|switch|stash|pull|merge|rebase|reset|restore|"
-    r"cherry-pick|revert|am|apply|worktree)\b",
-    re.M,
-)
-# Claude Code tags a commit from git's output, so a quiet `git commit -q` needs this fallback.
-GIT_COMMIT = re.compile(_GIT + r"commit\b(?![^;&|\n]*--dry-run)", re.M)
-COMMAND_DIR = re.compile(rf"^\s*cd\s+({_VALUE})\s*&&|\bgit\s+(?:{_OPTION})*?-C\s+({_VALUE})")
-HEREDOC = re.compile(r"(<<-?\s*(['\"]?)([^\s'\"<>;&|()]+)\2[^\n]*\n).*?\n[ \t]*\3[ \t]*(?=\n|$)", re.S)
-
-
-def _shell_code(command):
-    """The command without heredoc bodies, which are text being written, not commands that run."""
-    return HEREDOC.sub(r"\1", command)
-
-
-def _command_dir(command, cwd):
-    """The folder a Bash command works in: a leading `cd X &&` or `git -C X`, else the session folder."""
-    m = COMMAND_DIR.search(command)
-    d = (m.group(1) or m.group(2)).strip("'\"") if m else ""
-    return os.path.join(cwd or "", os.path.expanduser(d)) if d else cwd
-
-
 MAX_GAP_S = 300  # a longer pause between records is idle time, not activity
 MAX_CARRIED_CALLS = 200
+MAX_CARRIED_COMMITS = 100
 LOCK_TRIES = 50  # x 0.1s waiting for another report of the same session
 TICKET = re.compile(r"[A-Z][A-Z0-9]+-[0-9]+")
 # Every event carries all of these, zeros included, so a missing count never shows up as NULL.
@@ -68,6 +43,8 @@ COUNTS = (
     "edits_rejected",
     "edits_user_modified",
     "commits",
+    "committed_lines_added",
+    "committed_lines_deleted",
     "prs",
 )
 
@@ -96,7 +73,7 @@ def read_new_lines(path, offset):
 
 def _git(cwd, *args):
     try:
-        out = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=3)
+        out = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, errors="replace", timeout=3)
     except (OSError, subprocess.SubprocessError):
         return ""
     return out.stdout.strip() if out.returncode == 0 else ""
@@ -121,6 +98,35 @@ def make_repo_root(git=_git):
     return root
 
 
+def make_find_commits(seen, git=_git):
+    """(repo, start, end) -> (added, deleted) lines of each new commit made there in that time (epoch seconds), None if none was.
+    Read from the repo's HEAD log, which keeps commits that were amended or rebased since.
+    `seen` (shas) is updated in place, so a commit is counted once even across reports."""
+    logs = {}
+
+    def find_commits(repo, start, end):
+        if repo not in logs:
+            log = git(repo, "log", "-g", "-n", "100", "--no-show-signature", "--date=unix", "--format=%H %gd %gs", "HEAD")
+            logs[repo] = re.findall(r"^(\w+) HEAD@\{(\d+)\} ?(.*)$", log, re.M)
+        entries, found = logs[repo], None
+        for i, (sha, when, action) in enumerate(entries):
+            if not action.startswith("commit") or not start <= int(when) <= end:
+                continue
+            found = found or []
+            if sha in seen:
+                continue
+            seen.append(sha)
+            revs = ["--root", "--no-commit-id", sha]
+            if action.startswith("commit (amend)") and i + 1 < len(entries):
+                revs = [entries[i + 1][0], sha]  # an amend replaces the entry before it: only what it changed is new
+            numstat = git(repo, "diff-tree", "-r", "-M", "--numstat", *revs)
+            lines = re.findall(r"^(\d+)\t(\d+)\t", numstat, re.M)  # a binary file has "-" instead
+            found.append((sum(int(a) for a, _ in lines), sum(int(d) for _, d in lines)))
+        return found
+
+    return find_commits
+
+
 def _patch_lines(hunks):
     added = deleted = 0
     for h in hunks or []:
@@ -130,6 +136,14 @@ def _patch_lines(hunks):
             elif line.startswith("-"):
                 deleted += 1
     return added, deleted
+
+
+def _epoch(ts):
+    """A transcript timestamp (UTC, "2026-12-07T10:00:30.123Z") in epoch seconds; 0 when there is none."""
+    try:
+        return calendar.timegm(time.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S"))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _ext(path):
@@ -155,7 +169,7 @@ def _is_prompt(r, content):
     return bool(text) and not text.startswith(("<", INTERRUPTED))
 
 
-def collect(records, repo_root, calls=None, context=None):
+def collect(records, repo_root, calls=None, context=None, find_commits=lambda repo, start, end: None):
     """Parsed transcript records ->
     ({repo root: Repo}, session Counter, {model: token Counter}, session repo, its branch, session id).
     `calls` (tool_use id -> what its result needs) is updated in place, so a call whose result lands in a later
@@ -179,14 +193,11 @@ def collect(records, repo_root, calls=None, context=None):
             session_id = r.get("sessionId") or session_id
         ts = r.get("timestamp")
         # Subagents run inside the main session's time, so only main-session records count toward it.
-        if isinstance(ts, str) and not r.get("isSidechain"):
-            try:
-                t = calendar.timegm(time.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S"))  # timestamps are UTC
-                if last_ts is not None and 0 < t - last_ts <= MAX_GAP_S:
-                    session["active_time_s"] += int(t - last_ts)
-                last_ts = t
-            except ValueError:
-                pass
+        t = _epoch(ts)
+        if t and not r.get("isSidechain"):
+            if last_ts is not None and 0 < t - last_ts <= MAX_GAP_S:
+                session["active_time_s"] += t - last_ts
+            last_ts = t
         msg = r.get("message") if isinstance(r.get("message"), dict) else {}
         content = msg.get("content")
 
@@ -202,11 +213,16 @@ def collect(records, repo_root, calls=None, context=None):
                 if name in SUBAGENT_TOOLS:
                     session["subagents"] += 1
                 elif name == "Bash":
-                    command = _shell_code(str(inp.get("command") or ""))
+                    # Kiro's shell tool can name the folder to run in
+                    folder = os.path.join(cwd, str(inp["cwd"])) if inp.get("cwd") else cwd
+                    command = ShellCommand(str(inp.get("command") or ""), folder)
                     calls[x.get("id")] = {
-                        "dir": _command_dir(command, cwd),
-                        "tree": bool(GIT_TREE_OP.search(command)),
-                        "commit": bool(GIT_COMMIT.search(command)),
+                        "dir": command.commit_dir,
+                        "pr_dir": command.pr_dir,
+                        "tree": command.rewrites_tree,
+                        "commit": command.commits,
+                        "start": t,
+                        "dirs": command.possible_commit_dirs if "commit" in command.code else [],
                     }
                 elif name in EDIT_TOOLS:
                     repo = repo_root(inp.get("file_path") or inp.get("notebook_path"), cwd)
@@ -275,12 +291,24 @@ def collect(records, repo_root, calls=None, context=None):
 
         git_op = res.get("gitOperation") if isinstance(res.get("gitOperation"), dict) else {}
         quiet_commit = any(c.get("commit") and ok for c, ok in settled)
-        op_dir = next((c["dir"] for c, _ in settled if c.get("dir")), cwd)
-        repo = repo_root(op_dir, cwd) if (git_op or quiet_commit) and op_dir else ""
-        if repo and (isinstance(git_op.get("commit"), dict) or quiet_commit):
-            repos[repo].counts["commits"] += 1
-        if repo and isinstance(git_op.get("pr"), dict) and git_op["pr"].get("action") == "created":
-            repos[repo].counts["prs"] += 1
+        shell = next((c for c, _ in settled if "dir" in c), {"dir": cwd})
+        op_dir = shell["dir"]
+        # A command can fail after its commit (`git commit && make test`): git knows, so ask it then too
+        if isinstance(git_op.get("commit"), dict) or any(c.get("commit") for c, _ in settled):
+            repo = repo_root(op_dir, cwd) if (git_op or quiet_commit) and op_dir else ""
+            roots = dict.fromkeys(repo_root(d, cwd) for d in shell.get("dirs") or []) if shell.get("start") else {}
+            made = {root: find_commits(root, shell["start"], t) for root in roots if root}
+            if repo and all(commits is None for commits in made.values()):
+                made = {repo: [(0, 0)]}  # git can't confirm it: trust the command's text, without lines
+            for root, commits in made.items():
+                for added, deleted in commits or []:
+                    repos[root].counts["commits"] += 1
+                    repos[root].counts["committed_lines_added"] += added
+                    repos[root].counts["committed_lines_deleted"] += deleted
+        if isinstance(git_op.get("pr"), dict) and git_op["pr"].get("action") == "created":
+            repo = repo_root(shell.get("pr_dir", op_dir), cwd)
+            if repo:
+                repos[repo].counts["prs"] += 1
 
     tokens = defaultdict(Counter)
     for model, u in usage_by_msg.values():
@@ -370,6 +398,7 @@ def build_payloads(
         primary = session_repo
         active[primary] = Repo()
 
+    now_ms = now_ms or int(time.time() * 1000)
     payloads = []
     for repo, rp in active.items():
         url = urls[repo]
@@ -414,7 +443,7 @@ def build_payloads(
             {
                 "metric_name": METRIC_NAME,
                 "source": SOURCE,
-                "timestamp": now_ms or int(time.time() * 1000),
+                "timestamp": now_ms - len(payloads),  # events of one metric at the same time replace each other
                 "value": lines,
                 "entity": entity,
                 "tags": tags,
@@ -448,11 +477,12 @@ def _collect_window(transcript, state_file):
                 records.append(json.loads(line))
             except ValueError:
                 continue
-    collected = collect(records, make_repo_root(), calls, context)
+    collected = collect(records, make_repo_root(), calls, context, make_find_commits(context.setdefault("commits", [])))
     # Save state before reporting: a lost POST drops one window, a resent one would double-count it.
     # Calls still waiting for a result carry over; interrupted ones never settle, so keep only the newest.
     # mkstemp: a fresh O_EXCL file, so a link planted at a predictable name is never followed.
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(state_file) or ".", prefix=os.path.basename(state_file) + ".")
+    context["commits"] = context["commits"][-MAX_CARRIED_COMMITS:]
     with os.fdopen(fd, "w") as f:
         json.dump({"offsets": offsets, "calls": dict(list(calls.items())[-MAX_CARRIED_CALLS:]), "context": context}, f)
     os.replace(tmp, state_file)

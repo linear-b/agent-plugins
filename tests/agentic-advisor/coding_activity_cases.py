@@ -116,24 +116,28 @@ def test_shell_edits_count_but_a_checkout_does_not():
 def test_git_options_and_env_vars_do_not_hide_a_tree_command():
     for cmd in ("git --no-pager stash pop", "git -c core.pager=cat -C x stash pop", "GIT_PAGER=cat git stash pop",
                 "git --git-dir /x stash pop", 'GIT_SEQUENCE_EDITOR="sed -i x" git rebase -i'):  # fmt: skip
-        assert ca.GIT_TREE_OP.search(cmd), cmd
+        assert ca.ShellCommand(cmd).rewrites_tree, cmd
     for cmd in ("git --no-pager diff", "git log --grep checkout", "echo git stash pop"):
-        assert not ca.GIT_TREE_OP.search(cmd), cmd
-    assert ca.GIT_COMMIT.search('git -c user.name="A B" commit -m x')
+        assert not ca.ShellCommand(cmd).rewrites_tree, cmd
+    assert ca.ShellCommand('git -c user.name="A B" commit -m x').commits
 
 
 def test_the_command_folder_is_found_behind_options_and_in_quotes():
     for cmd in ("git --no-pager -C /w/repo-b commit -qm x", "git -c a.b=c -C '/w/repo-b' commit -qm x", 'cd "/w/repo-b" && git commit'):
-        assert ca._command_dir(cmd, A) == B, cmd
-    assert ca._command_dir("cd '/w/my repo' && ls", A) == "/w/my repo"
-    assert ca._command_dir("git commit -C HEAD", A) == A
+        assert ca.ShellCommand(cmd, A).commit_dir == B, cmd
+    assert ca.ShellCommand("cd '/w/my repo' && ls", A).commit_dir == "/w/my repo"
+    assert ca.ShellCommand("git commit -C HEAD", A).commit_dir == A
 
 
 def test_many_git_options_do_not_slow_the_match():
     start = time.monotonic()
-    for option in ("--ab ", "-C ", "-c -C ", "--ab=x ", "--git-dir "):
-        assert not ca.GIT_TREE_OP.search("git " + option * 200 + "x")
-        ca._command_dir("git " + option * 200 + "x", A)
+    for option in ("--ab ", "-C ", "-c -C ", "--ab=x ", "--git-dir ", "-C $(x ", "-c 'a' ", '-c "a ', "-c a=$x"):
+        shell = ca.ShellCommand("git " + option * 200 + "x", A)
+        assert not shell.rewrites_tree and shell.commit_dir and shell.pr_dir
+    for part in ("(", "cd ", "cd x;", "A=$A;", "'", "$(", "(cd x) ", "\n"):
+        shell = ca.ShellCommand(part * 2000 + "git commit", A)
+        assert shell.commit_dir is not None and shell.pr_dir is not None
+        shell.possible_commit_dirs
     assert time.monotonic() - start < 1
 
 
@@ -153,7 +157,196 @@ def test_commits_and_created_prs():
         tool_result("b6", {"gitOperation": {"pr": {"number": 7, "action": "viewed"}}}),
     ]
 
-    assert counts(records) == {A: {"commits": 1, "prs": 1}, B: {"commits": 1}}
+    found = {r: {k: n for k, n in c.items() if n} for r, c in counts(records).items()}
+    assert found == {A: {"commits": 1, "prs": 1}, B: {"commits": 1}}
+
+
+def test_the_folder_a_command_commits_in():
+    for command, folder in (
+        ("git commit -m x", A),
+        ("set -e\ncd /w/repo-b\ngit commit -m x", B),
+        ("make lint; cd '/w/repo-b'; git commit -m x", B),
+        ("cd /w/repo-a && make && cd /w/repo-b && git commit -m x", B),
+        ("cd /w/repo-b && git commit -m x && cd /w/repo-a", B),
+        ("cd /w && cd repo-b && git commit -m x", B),
+        ("(cd /w/repo-b && git commit -m x)", B),
+        ("(cd /w/repo-b && make) && git commit -m x", A),
+        ("git -C /w/repo-b add . && git --no-pager -C /w/repo-b commit -m x", B),
+        ("git -C /w/repo-b log -1; git commit -m x", A),
+        ("git -C /w/repo-b push && gh pr create --fill", A),
+        ("git -C /w/repo-b push && gh pr create --fill -R org/repo-b", B),
+        ("cd /w/repo-b && ls && cd - && git commit -m x", ""),
+        ("pushd /w/repo-b && git commit -m x", B),
+        ("{ cd /w/repo-b; git commit -m x; }", B),
+        ('W="$(cd /w/repo-b && pwd)"; git commit -m x', A),
+        ('cd "$PWD" && git commit -m x', A),
+        ('cd /w && cd "$PWD/repo-b" && git commit -m x', B),
+        ("cd /w/my\\ repo && git commit -m x", "/w/my repo"),
+        ('cd "$(git rev-parse --show-toplevel)" && gh pr create --fill', f"{A}/."),
+        ('for r in a b; do git -C "/w/$r" commit -m x; done', ""),
+        ("cd /w/repo-b\ngh pr create --fill", B),
+        ('R=/w; W="$R/repo-b"\ncd "$W" && git commit -m x', B),
+        ('R=/w; cd "${R}"/repo-b && git commit -m x', B),
+        ('cd "$UNSET_IN_TEST" && git commit -m x', ""),
+        ('W=/w/repo-b/src; cd "${W%/*}" && git commit -m x', ""),
+        ("W=$(mktemp -d); cd $W && git commit -m x", ""),
+        ("W=`mktemp -d`; cd $W && git commit -m x", ""),
+        ("for r in a b; do cd /w/$r && git commit -m x; done", ""),
+    ):
+        shell = ca.ShellCommand(command, A)
+        assert (shell.commit_dir if shell.commits else shell.pr_dir) == folder, command
+
+
+def test_a_pr_goes_to_the_folder_it_was_opened_from():
+    command = "cd /w/repo-a && git commit -qm x && cd /w/repo-b && gh pr create --fill"
+    records = [
+        tool_use("b1", "Bash", command=command),
+        tool_result("b1", {"gitOperation": {"pr": {"number": 7, "action": "created"}}}),
+    ]
+    found = counts(records)
+
+    assert (found[A]["commits"], found[B]) == (1, {"prs": 1})
+
+
+def test_a_commit_in_an_unknown_folder_is_not_credited_to_the_session_repo():
+    records = [
+        tool_use("b1", "Bash", command='cd "$UNSET_IN_TEST" && git commit -q -m x'),
+        tool_result("b1", {"stdout": ""}),
+    ]
+
+    assert counts(records) == {}
+
+
+def _repo(path):
+    def git(*args, at=0):
+        env = {**os.environ, "GIT_COMMITTER_DATE": f"@{at} +0000", "GIT_CONFIG_GLOBAL": os.devnull}
+        who = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(["git", "-C", str(path), *who, *args], check=True, capture_output=True, env=env)
+
+    path.mkdir()
+    git("init", "-q")
+    git("checkout", "-q", "-b", "trunk")
+    return git
+
+
+def test_commit_lines_count_each_commit_in_the_window_once(tmp_path):
+    repo = tmp_path / "repo"
+    git = _repo(repo)
+    (repo / "f.txt").write_text("1\n2\n3\n")
+    git("add", ".")
+    git("commit", "-m", "first", at=1000)
+    (repo / "f.txt").write_text("1\n2\nthree\nfour\n")
+    (repo / "logo.png").write_bytes(b"\0\1")
+    git("add", ".")
+    git("commit", "-m", "second", at=2000)
+    (repo / "f.txt").write_text("1\n2\nthree\nfour\nfive\n")
+    git("commit", "-a", "--amend", "-m", "second", at=3000)
+    git("mv", "f.txt", "g.txt")
+    git("commit", "-m", "rename", at=4000)
+    seen = []
+    find = ca.make_find_commits(seen)
+
+    assert find(str(repo), 1000, 1000) == [(3, 0)]  # the first commit has no parent
+    assert find(str(repo), 2000, 2001) == [(2, 1)]  # amended later, still in the HEAD log
+    assert find(str(repo), 3000, 3001) == [(1, 0)]  # the amend adds only what it changed
+    assert find(str(repo), 4000, 4001) == [(0, 0)]
+    assert ca.make_find_commits(seen)(str(repo), 1000, 4001) == []  # all counted in an earlier report
+    assert find(str(repo), 5000, 5001) is None
+    assert find(str(tmp_path / "gone"), 1000, 4001) is None
+
+
+def test_a_merge_adds_no_lines(tmp_path):
+    repo = tmp_path / "repo"
+    git = _repo(repo)
+    (repo / "f.txt").write_text("1\n")
+    git("add", ".")
+    git("commit", "-m", "base", at=1000)
+    git("checkout", "-q", "-b", "other")
+    (repo / "theirs.txt").write_text("1\n2\n3\n")
+    git("add", ".")
+    git("commit", "-m", "theirs", at=2000)
+    git("checkout", "-q", "trunk", at=3000)
+    git("merge", "--no-ff", "other", at=3000)
+    git("reset", "-q", "--hard", "HEAD^", at=3500)
+    git("merge", "--no-ff", "--no-commit", "other", at=4000)
+    git("commit", "-m", "merge by hand", at=4000)
+
+    assert ca.make_find_commits([])(str(repo), 3000, 3001) is None
+    assert ca.make_find_commits([])(str(repo), 4000, 4001) == [(0, 0)]
+
+
+def _commit_calls(tmp_path, commands, committed, error=""):
+    """{repo: (commits, lines added)} for commands run at the same time, where the `committed` repos got a commit then."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    for path, text in ((a, "1\n"), (b, "1\n2\n")):
+        git = _repo(path)
+        (path / "f.txt").write_text(text)
+        git("add", ".")
+        at = 1796601602 if path.name in committed else 1000  # 2026-12-07T00:00:02Z
+        git("-c", "i18n.commitEncoding=latin1", "commit", "-m", b"caf\xe9", at=at)  # not UTF-8
+    records = []
+    for i, command in enumerate(commands):
+        call, result = tool_use(f"b{i}", "Bash", command=command.format(b=b)), tool_result(f"b{i}", {"stdout": ""}, error)
+        call.update(cwd=str(a), timestamp="2026-12-07T00:00:00.500Z")
+        result.update(cwd=str(a), timestamp="2026-12-07T00:00:05.000Z")
+        records += [call, result]
+    repos, *_ = ca.collect(records, ca.make_repo_root(), find_commits=ca.make_find_commits([]))
+    return {os.path.basename(r): (v.counts["commits"], v.counts["committed_lines_added"]) for r, v in repos.items()}
+
+
+def test_git_decides_which_repo_got_the_commit():
+    for command, expected in (
+        ("(cd {b} && ls); git commit -qm x", {"a": (1, 1)}),
+        ("cd {b} && ls && cd - && git commit -qm x", {"a": (1, 1)}),
+        ("if true; then cd {b}; fi; git commit -qm x", {"b": (1, 2)}),
+        ("cd {b} && git commit -qm x && cd ../a && git commit -qm x", {"a": (1, 1), "b": (1, 2)}),
+        ("cd {b} && git commit -qm x", {"b": (1, 2)}),
+        ("cd {b}/.. && git -C b commit -qm x && cd /", {"b": (1, 2)}),
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            assert _commit_calls(pathlib.Path(tmp), [command], expected) == expected, command
+
+
+def test_a_commit_counts_even_when_the_command_fails_after_it(tmp_path):
+    assert _commit_calls(tmp_path, ["git commit -qm x && make test"], "a", error="exit 1") == {"a": (1, 1)}
+
+
+def test_folders_that_do_not_exist_do_not_crowd_out_real_ones(tmp_path):
+    names = [f"r{i}" for i in range(8)]
+    for name in names:
+        (tmp_path / name).mkdir()
+    command = "; ".join(f"(cd {name} && git commit -qm x)" for name in names)
+
+    assert {str(tmp_path / name) for name in names} <= set(ca.ShellCommand(command, str(tmp_path)).possible_commit_dirs)
+
+
+def test_commits_of_parallel_calls_count_once_each(tmp_path):
+    commands = ["cd {b} && git commit -qm x", "git commit -qm x"]  # the first one's folders include the second's
+
+    assert _commit_calls(tmp_path, commands, "ab") == {"a": (1, 1), "b": (1, 2)}
+
+
+def test_lines_a_script_wrote_in_another_repo_are_reported_from_its_commit(tmp_path, capsys):
+    session, other = tmp_path / "session", tmp_path / "other"
+    _repo(session)("remote", "add", "origin", "git@github.com:org/session.git")
+    git = _repo(other)
+    git("remote", "add", "origin", "git@github.com:org/other.git")
+    (other / "f.txt").write_text("1\n2\n")
+    git("add", ".")
+    git("commit", "-m", "x", at=1796601602)  # 2026-12-07T00:00:02Z
+    call = tool_use("b1", "Bash", command=f"set -e\ncd {other}\npython3 edit.py\ngit commit -qam x")
+    result = tool_result("b1", {"stdout": ""}, cwd=str(session))
+    call.update(cwd=str(session), timestamp="2026-12-07T00:00:00.500Z")
+    result.update(timestamp="2026-12-07T00:00:05.000Z")
+    transcript = tmp_path / "s.jsonl"
+    transcript.write_text("".join(json.dumps(r) + "\n" for r in (call, result)))
+
+    ca.main(["", str(transcript), str(tmp_path / "s.activity"), "1.0", ""])
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+
+    assert [(e["tags"]["repo"], e["value"]) for e in events] == [("other", 0)]
+    keys = ("commits", "committed_lines_added", "committed_lines_deleted", "lines_added_total")
+    assert [events[0]["tags"][k] for k in keys] == ["1", "2", "0", "0"]
 
 
 def test_git_commands_inside_a_heredoc_are_text_not_commands():
@@ -233,7 +426,7 @@ def test_payloads_put_session_counts_and_tokens_on_one_repo_only():
         tool_result("e1", {"filePath": f"{A}/x.py", "structuredPatch": patch("+a")}, cwd=B),
         tool_result("e2", {"filePath": f"{B}/y.ts", "structuredPatch": patch("+a", "+b")}, cwd=B),
     ]
-    payloads = ca.build_payloads(*ca.collect(records, fake_root), "1.0", "high", git=fake_git, now_ms=1)
+    payloads = ca.build_payloads(*ca.collect(records, fake_root), "1.0", "high", git=fake_git, now_ms=9)
     by_repo = {p["tags"]["repo"]: p for p in payloads}
 
     assert set(by_repo) == {"repo-a", "repo-b"}
@@ -248,7 +441,8 @@ def test_payloads_put_session_counts_and_tokens_on_one_repo_only():
     assert "model" not in by_repo["repo-a"]["tags"]
     a = by_repo["repo-a"]
     assert all(a["tags"][k] == "0" for k in ("shell_lines_added", "edits_proposed", "commits", "prs"))
-    assert a["metric_name"] == "agentic_advisor.coding_activity" and a["value"] == 1 and a["timestamp"] == 1
+    assert a["metric_name"] == "agentic_advisor.coding_activity" and a["value"] == 1
+    assert sorted(p["timestamp"] for p in payloads) == [8, 9]  # one time each, or one would replace the other
     assert a["entity"] == {"repo_url": "https://github.com/org/repo-a.git", "contributor_email": "dev@example.com"}
     assert {
         k: a["tags"][k] for k in ("branch", "ticket", "effort", "plugin_version", "files_touched", "file_types")
