@@ -28,10 +28,8 @@ INTERRUPTED = "[Request interrupted by user"  # Esc mid-turn; Claude Code record
 # Env vars before it and options before the subcommand (`GIT_PAGER=cat git --no-pager -C x stash pop`) are skipped.
 _VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s"'])+"""
 _WITH_VALUE = r"(?:-[cC]|--git-dir|--work-tree|--namespace)\s"  # each option matches one way only, or this backtracks
-_GIT = (
-    rf"(?:^|[;&|(\n])\s*(?:\w+=(?:{_VALUE})?\s+)*git\s+"
-    rf"(?:(?:{_WITH_VALUE}\s*{_VALUE}|(?!{_WITH_VALUE})-[\w-]+(?:={_VALUE})?)\s+)*"
-)
+_OPTION = rf"(?:{_WITH_VALUE}\s*{_VALUE}|(?!{_WITH_VALUE})-[\w-]+(?:={_VALUE})?)\s+"
+_GIT = rf"(?:^|[;&|(\n])\s*(?:\w+=(?:{_VALUE})?\s+)*git\s+(?:{_OPTION})*"
 GIT_TREE_OP = re.compile(
     _GIT + r"(?:checkout|switch|stash|pull|merge|rebase|reset|restore|"
     r"cherry-pick|revert|am|apply|worktree)\b",
@@ -39,7 +37,7 @@ GIT_TREE_OP = re.compile(
 )
 # Claude Code tags a commit from git's output, so a quiet `git commit -q` needs this fallback.
 GIT_COMMIT = re.compile(_GIT + r"commit\b(?![^;&|\n]*--dry-run)", re.M)
-COMMAND_DIR = re.compile(r"^\s*cd\s+(\S+)\s*&&|\bgit\s+-C\s+(\S+)")
+COMMAND_DIR = re.compile(rf"^\s*cd\s+({_VALUE})\s*&&|\bgit\s+(?:{_OPTION})*?-C\s+({_VALUE})")
 HEREDOC = re.compile(r"(<<-?\s*(['\"]?)([^\s'\"<>;&|()]+)\2[^\n]*\n).*?\n[ \t]*\3[ \t]*(?=\n|$)", re.S)
 
 

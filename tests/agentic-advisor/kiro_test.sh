@@ -236,6 +236,29 @@ check "shell edits: the user's and the edit tool's own lines aren't counted as s
 teardown
 
 shell_setup
+git init -q "$T/other repo"; git -C "$T/other repo" remote add origin https://github.com/acme/other.git
+sh_run "cd '$T/other repo' && echo x > a.py"
+other_repo() { run report Stop; await_calls 2; activity_events | jq -e 'map(select(.tags.repo == "other"))[0].tags.shell_lines_added == "1"' >/dev/null; }
+check "shell edits: a cd to a quoted folder with a space counts in that repo" other_repo
+teardown
+
+shell_setup
+run trigger PreToolUse "$(shell_payload 'echo slow')"; run trigger PreToolUse "$(shell_payload 'echo d >> src/app.py')"
+echo d >> "$REPO/src/app.py"
+run trigger PostToolUse "$(shell_payload 'echo slow')"; run trigger PostToolUse "$(shell_payload 'echo d >> src/app.py')"
+overlapped() { compgen -G "$KD/$SID.shell.*.json" >/dev/null; }
+check "shell edits: another command's end doesn't drop the snapshot of one still running" overlapped
+teardown
+
+shell_setup
+sh_run "echo d >> src/app.py"
+full="$KD/$SID.full.jsonl"; mkdir -p "$full.state"; touch "$full.state/x"   # the checkpoint can't be saved
+python3 -I "$PLUGIN/kiro/kiro_transcript.py" "$SESSION" "$full" --patches >/dev/null 2>&1
+kept_counts() { compgen -G "$KD/$SID.shell.*.json" >/dev/null && rm -rf "$full.state" "$full" && shell_total 1 0 && left_clean; }
+check "shell edits: counts survive a run that dies before saving its checkpoint" kept_counts
+teardown
+
+shell_setup
 mkdir -p "$REPO/vendor"; seq 500 > "$REPO/vendor/big.txt"; sleep 0.1
 sh_run "echo vendor/ > .gitignore"
 sh_run "git add -f vendor/big.txt"
@@ -441,10 +464,10 @@ hooks="$KIRO_HOME/hooks/agentic-advisor.json"
 installed() {
   [ -f "$KIRO_HOME/skills/agentic-advisor/SKILL.md" ] && [ -x "$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh" ] \
     && [ -f "$KIRO_HOME/agentic-advisor/.claude-plugin/plugin.json" ] \
-    && jq -e '[.hooks[].trigger] == ["UserPromptSubmit","PreToolUse","PostToolUse","Stop","SessionEnd"]' "$hooks" >/dev/null \
+    && jq -e '[.hooks[].trigger] == ["UserPromptSubmit","PreToolUse","PostToolUse","PostToolUse","PostToolUse","Stop","SessionEnd"]' "$hooks" >/dev/null \
     && jq -e --arg run "$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh " 'all(.hooks[]; .action.command | startswith($run))' "$hooks" >/dev/null
 }
-check "install: the skill, the scripts and five hooks land in ~/.kiro" installed
+check "install: the skill, the scripts and the hooks land in ~/.kiro" installed
 mkdir -p "$XDG_CACHE_HOME/agentic-advisor/kiro"
 "$PLUGIN/kiro/install.sh" --uninstall >/dev/null
 removed() {

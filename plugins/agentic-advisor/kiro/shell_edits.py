@@ -20,7 +20,7 @@ sys.dont_write_bytecode = True
 from kiro_transcript import command_hash  # noqa: E402
 
 BUDGET_S = 2  # for all of one run's git calls; a repo that needs more is skipped for the session
-LEADING_CD = re.compile(r"^\s*cd\s+(\S+)\s*(?:&&|;|\n)")
+LEADING_CD = re.compile(r"""^\s*cd\s+((?:"[^"]*"|'[^']*'|[^\s"'])+)\s*(?:&&|;|\n)""")
 # No hooks, file watcher, LFS or split index (git keeps its shared part in .git): run and write nothing of the repo's
 GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false",
        "-c", "filter.lfs.clean=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"]  # fmt: skip
@@ -111,7 +111,7 @@ def settle(state, payload):
     with open(state + ".pending") as f:
         before = json.load(f)
     if before["key"] != _command(payload)[0]:
-        return
+        return False  # another command's: keep the snapshot for its own settle
     repo = Repo(before["cwd"], state + ".d")
     changes = [c for c in repo.changes(before["tree"], repo.tree()) if not _only_tracking(repo, c, before["at"])]
     lfs = repo.lfs([path for _, path, _, _ in changes]) if changes else ()
@@ -143,8 +143,10 @@ def main(argv):
     try:
         payload = json.load(sys.stdin)
         if not os.path.exists(state + ".off"):
-            (mark if action == "mark" else settle)(state, payload)
-        ok = action == "mark"
+            kept = (mark if action == "mark" else settle)(state, payload)
+            ok = action == "mark" or kept is False
+        else:
+            ok = False
     except subprocess.TimeoutExpired:
         ok = False
         open(state + ".off", "w").close()

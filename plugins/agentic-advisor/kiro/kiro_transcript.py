@@ -7,6 +7,7 @@ Each run converts only the session lines added since the last one and appends th
 resumes by byte offset (coding_activity.py) never sees earlier records change.
 """
 
+import contextlib
 import difflib
 import fcntl
 import glob
@@ -104,24 +105,28 @@ def command_hash(command):
     return hashlib.sha256(command.encode("utf-8", "replace")).hexdigest()[:16]
 
 
-def _shell_edits(prefix, command):
-    """The line changes shell_edits.py counted for this command's earliest unread run, as a Claude diff."""
+def _shell_edits(prefix, command, used):
+    """The line changes shell_edits.py counted for this command's earliest unread run, as a Claude diff.
+    Its file is added to `used`, to delete once this run is saved."""
     for path in sorted(glob.glob(f"{glob.escape(prefix)}.*.{command_hash(command)}.json")):
+        if path in used:
+            continue
+        used.append(path)
         try:
             with open(path) as f:
                 files = json.load(f)
-            os.unlink(path)
             return [{"filePath": e["filePath"], "hunks": [{"lines": ["+"] * e["added"] + ["-"] * e["deleted"]}]} for e in files]
         except (OSError, ValueError, KeyError, TypeError):
             continue
     return []
 
 
-def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False, after="", shell=""):
+def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False, after="", shell="", used=None):
     """Kiro records -> Claude records. `calls` and `done` carry tool calls across runs (updated in place).
     `sidechain` marks a subagent's records, as Claude Code does, so they count edits but not turns or time.
     `after` skips records up to that timestamp (already written before Kiro rewrote the file).
-    `shell`: the path prefix of shell_edits.py's line counts, each deleted once read."""
+    `shell`: the path prefix of shell_edits.py's line counts; the ones read are added to `used`."""
+    used = [] if used is None else used
     for raw in lines:
         try:
             rec = json.loads(raw)
@@ -172,7 +177,7 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
             out = {**base, "type": "user", "message": {"role": "user", "content": [result]}}
             name, args = calls[tid]
             if shell and name == "Bash":  # a failed command may have edited files too
-                files = _shell_edits(shell, str(args.get("command") or ""))
+                files = _shell_edits(shell, str(args.get("command") or ""), used)
                 if files:
                     out["toolUseResult"] = {"bashEditDiff": {"files": files}}
             if ok and patches and name in ("Edit", "Write") and p.get("filePath"):
@@ -256,13 +261,13 @@ def main(argv):
         fresh = not offsets
         branch = _branch(cwd) if patches and cwd else ""  # coding activity tags the branch and its ticket
         shell = out[: -len(".full.jsonl")] + ".shell" if patches and out.endswith(".full.jsonl") else ""
-        chunk = []
+        chunk, used = [], []
         for name in _sources(session_dir):
             start = offsets.get(name, 0)
             lines, offsets[name] = _new_lines(os.path.join(session_dir, name), start)
             records = convert(lines, session_dir, cwd, os.path.basename(session_dir), patches, calls, done,
                               branch, sidechain=name != "messages.jsonl", after=last.get(name, "") if start == 0 else "",
-                              shell=shell)
+                              shell=shell, used=used)
             for raw in reversed(lines):  # newest timestamp read from this file, for a later rewrite
                 try:
                     last[name] = max(last.get(name, ""), str(json.loads(raw).get("timestamp") or ""))
@@ -283,6 +288,9 @@ def main(argv):
         with os.fdopen(fd, "w") as f:
             json.dump(state, f)
         os.replace(tmp, out + ".state")
+        for path in used:  # only now: a run that dies before this reads them again
+            with contextlib.suppress(OSError):
+                os.unlink(path)
     return 0
 
 

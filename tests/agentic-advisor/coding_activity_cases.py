@@ -122,10 +122,18 @@ def test_git_options_and_env_vars_do_not_hide_a_tree_command():
     assert ca.GIT_COMMIT.search('git -c user.name="A B" commit -m x')
 
 
+def test_the_command_folder_is_found_behind_options_and_in_quotes():
+    for cmd in ("git --no-pager -C /w/repo-b commit -qm x", "git -c a.b=c -C '/w/repo-b' commit -qm x", 'cd "/w/repo-b" && git commit'):
+        assert ca._command_dir(cmd, A) == B, cmd
+    assert ca._command_dir("cd '/w/my repo' && ls", A) == "/w/my repo"
+    assert ca._command_dir("git commit -C HEAD", A) == A
+
+
 def test_many_git_options_do_not_slow_the_match():
     start = time.monotonic()
     for option in ("--ab ", "-C ", "-c -C ", "--ab=x ", "--git-dir "):
         assert not ca.GIT_TREE_OP.search("git " + option * 200 + "x")
+        ca._command_dir("git " + option * 200 + "x", A)
     assert time.monotonic() - start < 1
 
 
