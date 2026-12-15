@@ -1,4 +1,4 @@
-"""Kiro CLI (V3) adapter: runs this plugin's Claude Code hooks, unchanged, on Kiro hook events.
+"""Kiro CLI (V3) and IDE adapter: runs this plugin's Claude Code hooks, unchanged, on Kiro hook events.
 
 Kiro passes no transcript, so kiro_transcript.py rebuilds a Claude-shaped one from the Kiro session; this renames
 Kiro's tools to Claude's and turns the hook's answer into Kiro's. Usage: kiro_hook.py trigger|report
@@ -99,6 +99,8 @@ class Adapter:
         self.trigger()
         if self.event == HookEvent.PRE_TOOL and self.tool == "Bash":
             self.count_shell_edits("mark")
+        elif self.event == HookEvent.PRE_TOOL and self.tool in ("Edit", "Write"):
+            self.count_shell_edits("edit")
 
     def count_shell_edits(self, action):
         """Kiro logs no diff for a shell command's edits: coding activity counts them around the command, if it's on."""
@@ -108,8 +110,12 @@ class Adapter:
         if any(hooklib.is_off(name) for name in ("LINEARB_AGENTIC_ADVISOR_ENABLED", "LINEARB_TELEMETRY")):
             return  # nothing to count for a report that won't be sent
         state = os.path.join(self.session.dir, self.session.id + ".shell")
-        if self.session.file(".shell.pending") and self.session.file(".shell.off") and not os.path.islink(state + ".d"):
-            shell_edits.record(action, state, self.data)
+        if not all(map(self.session.file, (".shell.pending", ".shell.edited", ".shell.off"))) or os.path.islink(state + ".d"):
+            return
+        if action == "edit":
+            path = as_dict(self.payload.get("tool_input")).get("file_path")
+            return shell_edits.note_edit(state, os.path.join(self.folder, str(path))) if path else None
+        shell_edits.record(action, state, self.data)
 
     def claude_payload(self):
         """The payload Claude Code would send: its tool names, file_path, and the rebuilt transcript."""

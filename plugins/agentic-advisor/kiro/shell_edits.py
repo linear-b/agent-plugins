@@ -93,13 +93,29 @@ def _only_tracking(repo, change, since):
     return status == "A" and os.path.lexists(path) and os.lstat(path).st_ctime_ns < since
 
 
-def mark(state, payload):
+def note_edit(state, path):
+    """Kiro can edit a file while a shell command runs: its lines are the edit's, not the command's."""
+    with open(state + ".edited", "a", encoding="utf-8") as f:
+        f.write(json.dumps([os.path.realpath(path), time.time_ns()]) + "\n")
+
+
+def _edited(state, unwritten=False):
+    """The files noted since the last command. `unwritten`: only those whose edit hasn't reached the disk yet."""
+    try:
+        with open(state + ".edited", encoding="utf-8") as f:
+            notes = [json.loads(line) for line in f]
+    except (OSError, ValueError):
+        return []
+    return [path for path, at in notes if not (unwritten and os.path.exists(path) and os.stat(path).st_mtime_ns >= at)]
+
+
+def mark(state, payload, edited):
     work, at = state + ".d", time.time_ns()
     os.makedirs(os.path.join(work, "objects"), mode=0o700)
     key, cwd = _command(payload)
     repo = Repo(cwd, work)
     with open(state + ".pending", "w") as f:
-        json.dump({"key": key, "cwd": cwd, "at": at, "tree": repo.tree()}, f)
+        json.dump({"key": key, "cwd": cwd, "at": at, "tree": repo.tree(), "edited": edited}, f)
 
 
 def settle(state, payload):
@@ -108,7 +124,9 @@ def settle(state, payload):
     if before["key"] != _command(payload)[0]:
         return False  # another command's: keep the snapshot for its own settle
     repo = Repo(before["cwd"], state + ".d")
-    changes = [c for c in repo.changes(before["tree"], repo.tree()) if not _only_tracking(repo, c, before["at"])]
+    edited = {*before["edited"], *_edited(state)}
+    changes = [c for c in repo.changes(before["tree"], repo.tree()) if not _only_tracking(repo, c, before["at"])
+               and os.path.realpath(os.path.join(repo.root, c[1])) not in edited]  # fmt: skip
     lfs = repo.lfs([path for _, path, _, _ in changes]) if changes else ()
     # A name that isn't UTF-8 would fail the whole report: its bad bytes become "?"
     files = [{"filePath": os.path.join(repo.root, path).encode("utf-8", "replace").decode(), "added": added, "deleted": deleted}
@@ -122,19 +140,22 @@ def settle(state, payload):
 
 def clear(state):
     shutil.rmtree(state + ".d", ignore_errors=True)
-    try:
-        os.unlink(state + ".pending")
-    except OSError:
-        pass
+    for suffix in (".pending", ".edited"):
+        try:
+            os.unlink(state + suffix)
+        except OSError:
+            pass
 
 
 def record(action, state, payload):
     """Snapshots the repo, or counts what changed since. A failure only loses this command's counts."""
+    edited = []
     if action == "mark":  # one left by a command that never ran or was interrupted
+        edited = _edited(state, unwritten=True)
         clear(state)
     try:
         if not os.path.exists(state + ".off"):
-            kept = (mark if action == "mark" else settle)(state, payload)
+            kept = mark(state, payload, edited) if action == "mark" else settle(state, payload)
             ok = action == "mark" or kept is False
         else:
             ok = False

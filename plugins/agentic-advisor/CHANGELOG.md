@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.12.0] - 2026-12-15
+
+### Added
+
+- Kiro IDE: edited lines are now counted (they were reported as 0), and the hold before the first edit runs there. Run `kiro/install.sh` again, trust the folder and reopen its window.
+
+### Fixed
+
+- Kiro: edits made at the same time to one file, or while a shell command runs, count their lines once.
+
 ## [1.11.0] - 2026-12-15
 
 ### Changed

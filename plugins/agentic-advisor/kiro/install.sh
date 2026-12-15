@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs Agentic Advisor for Kiro CLI (V3 engine): the skill, plus global hooks that run this
+# Installs Agentic Advisor for Kiro CLI (V3 engine) and the Kiro IDE: the skill, plus global hooks that run this
 # plugin's scripts through the Kiro adapter. Run it from a checkout of this repo.
 #
 #   install.sh                  install or update
@@ -92,12 +92,13 @@ awk -v ins="$dest/kiro/skill-signals.md" '
 # The hook's nudge names the bundled copy: make it Kiro's too, so no copy that calls the API is left.
 cp "$skill/SKILL.md" "$dest/skills/agentic-advisor/SKILL.md"
 
-# Global hooks (V3). PreToolUse matches every tool: the adapter drops the ones that don't matter.
+# Global hooks (V3). PreToolUse matches every tool (the IDE reads the matcher as a regex, so not "*"):
+# the adapter drops the ones that don't matter.
 # PostToolUse only counts shell edits, so it runs for Kiro's shell tools alone.
 run="$(printf '%q' "$dest/kiro/kiro-hook.sh")"   # Kiro runs the command through a shell
 jq -n --arg t "$run trigger" --arg r "$run report" '{version: "v1", hooks: [
   {name: "agentic-advisor-prompt", trigger: "UserPromptSubmit", action: {type: "command", command: $t}, timeout: 10},
-  {name: "agentic-advisor-hold", trigger: "PreToolUse", matcher: "*", action: {type: "command", command: $t}, timeout: 10},
+  {name: "agentic-advisor-hold", trigger: "PreToolUse", matcher: ".*", action: {type: "command", command: $t}, timeout: 10},
   {name: "agentic-advisor-shell", trigger: "PostToolUse", matcher: "execute_bash", action: {type: "command", command: $t}, timeout: 10},
   {name: "agentic-advisor-shell-pwsh", trigger: "PostToolUse", matcher: "execute_pwsh", action: {type: "command", command: $t}, timeout: 10},
   {name: "agentic-advisor-shell-tool", trigger: "PostToolUse", matcher: "shell", action: {type: "command", command: $t}, timeout: 10},
@@ -107,9 +108,9 @@ jq -n --arg t "$run trigger" --arg r "$run report" '{version: "v1", hooks: [
 mv "$hooks.new" "$hooks"
 
 version="$(jq -r '.version // "?"' "$dest/.claude-plugin/plugin.json")"
-echo "Installed Agentic Advisor $version for Kiro CLI in $kiro."
+echo "Installed Agentic Advisor $version for Kiro (CLI and IDE) in $kiro."
 [ -f "$dest/kiro/modes" ] && echo "Coding observability is on."
 [ -n "$token" ] && echo "LinearB API token saved."
 [ -f "$dest/kiro/token" ] || [ -n "${LINEARB_API_TOKEN:-}" ] \
-  || echo "Next: run it again with --token, or export LINEARB_API_TOKEN in the shell you start kiro-cli from."
-echo "Start Kiro with the V3 engine (kiro-cli --v3) so the hooks load."
+  || echo "Next: run it again with --token, or export LINEARB_API_TOKEN in the shell you start Kiro from."
+echo "So the hooks load: start the CLI with the V3 engine (kiro-cli --v3); in the IDE, trust the folder and reopen its window."

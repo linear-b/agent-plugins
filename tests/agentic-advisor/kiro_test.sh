@@ -245,6 +245,42 @@ other_repo() { run report Stop; await_calls 2; activity_events | jq -e 'map(sele
 check "shell edits: a cd to a quoted folder with a space counts in that repo" other_repo
 teardown
 
+# Kiro can run an edit while a shell command runs: its lines belong to the edit alone.
+shell_setup
+run trigger PreToolUse "$(edit src/app.py)"   # this edit starts before the command and lands during it
+run trigger PreToolUse "$(shell_payload 'echo x > src/n.py')"
+run trigger PreToolUse "$(edit src/b.py)"
+printf 'a\nB\nc\n' > "$REPO/src/app.py"; printf '1\n2\n' > "$REPO/src/b.py"; echo x > "$REPO/src/n.py"
+run trigger PostToolUse "$(shell_payload 'echo x > src/n.py')"
+add '{"type":"tool_call","toolCallId":"p1","toolName":"execute_bash","args":{"command":"echo x > src/n.py"}}'
+add '{"type":"tool_result","toolCallId":"p1","success":true}'
+check "shell edits: a file the edit tool changes meanwhile isn't counted as the command's" shell_total 1 0
+teardown
+
+shell_setup
+run trigger PreToolUse "$(edit src/app.py)"; printf 'a\nB\nc\n' > "$REPO/src/app.py"   # finished before the command
+sh_run "echo d >> src/app.py"
+check "shell edits: a command's own lines in a file edited earlier still count" shell_total 1 0
+teardown
+
+# The IDE: no filePath on the result, a full path in the snapshot link, and one final copy for edits run together.
+setup
+add_skill; add_say "$LOW"
+snaps="$(dirname "$SESSION")/snapshots"; mkdir -p "$snaps"/{s1,s2,s3}/src "$REPO/src"
+jq -n --arg r "$REPO" '{workspacePaths: [$r]}' > "$(dirname "$SESSION")/session.json"
+printf 'a\nb\n' > "$snaps/s1/src/app.py"; printf 'a\nB\n' > "$snaps/s2/src/app.py"; printf 'a\nB\nc\nd\n' > "$snaps/s3/src/app.py"
+ide_edit() { # $1 call id, $2 tool, $3 before
+  add_call "$1" "$2" "$REPO/src/app.py"
+  add "$(jq -cn --arg id "$1" --arg b "$3" --arg sid "$SID" --arg p "$REPO/src/app.py" '{type:"tool_result",toolCallId:$id,success:true,
+    _meta:{kiro:{checkpoint:{original:"kiro-snapshot-v2://\($sid):\($b)/?originalPath%3Dsrc%2Fapp.py",modified:"kiro-snapshot-v2://\($sid):s3/?originalPath%3D\($p|@uri)"}}}}')"
+}
+ide_edit i1 str_replace s1; ide_edit i2 fs_append s2
+LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
+await_calls 2
+ide_lines() { activity_events | jq -e '.[0].tags | .ai_lines_added == "3" and .ai_lines_deleted == "1" and .edits_applied == "2"' >/dev/null; }
+check "activity: the IDE's edits count, and ones run together count once" ide_lines
+teardown
+
 # Lines of a commit come from git, for the time between Kiro's records of the command's start and end.
 commit_run() { # $1 command, $2 the folder argument of Kiro's shell tool
   local now='date -u +%Y-%m-%dT%H:%M:%S.000Z'
@@ -500,7 +536,8 @@ installed() {
   [ -f "$KIRO_HOME/skills/agentic-advisor/SKILL.md" ] && [ -x "$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh" ] \
     && [ -f "$KIRO_HOME/agentic-advisor/.claude-plugin/plugin.json" ] \
     && jq -e '[.hooks[].trigger] == ["UserPromptSubmit","PreToolUse","PostToolUse","PostToolUse","PostToolUse","Stop","SessionEnd"]' "$hooks" >/dev/null \
-    && jq -e --arg run "$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh " 'all(.hooks[]; .action.command | startswith($run))' "$hooks" >/dev/null
+    && jq -e --arg run "$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh " 'all(.hooks[]; .action.command | startswith($run))' "$hooks" >/dev/null \
+    && jq -e 'all(.hooks[]; .matcher == null or (.matcher as $m | "fs_write execute_bash execute_pwsh shell" | test($m)))' "$hooks" >/dev/null   # "*" isn't a regex
 }
 check "install: the skill, the scripts and the hooks land in ~/.kiro" installed
 mkdir -p "$XDG_CACHE_HOME/agentic-advisor/kiro"
