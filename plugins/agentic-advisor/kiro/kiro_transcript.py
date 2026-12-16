@@ -104,8 +104,8 @@ def _next_originals(lines):
             cp = _checkpoint(p) if p.get("type") == "tool_result" and p.get("success") else {}
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
-        if cp.get("modified") and cp.get("original"):
-            if cp["modified"] in last:
+        if cp.get("modified"):  # no "original": the edit created the file
+            if cp.get("original") and cp["modified"] in last:
                 out[last[cp["modified"]]] = cp["original"]
             last[cp["modified"]] = p.get("toolCallId")
     return out
@@ -128,12 +128,13 @@ def _patch(session_dir, cp, args, roots=()):
     return [l for l in diff if l[:1] in "+-"]
 
 
-def _user_changed(session_dir, cp, args, roots=()):
+def _user_changed(session_dir, cp, args, roots=(), whole=False):
     """Whether the file differs from what the agent proposed. Kiro has no flag for it, but it copies a reviewed file
-    when the user accepts it, with whatever they changed. Unknown counts as no."""
-    if cp.get("original") == cp.get("modified"):
+    when the user accepts it, with whatever they changed. Unknown counts as no. `whole`: it wrote the whole file."""
+    same = cp.get("original") == cp.get("modified")  # a whole-file write can have only the copy after it
+    if same and not whole:
         return False
-    before = _snapshot(session_dir, cp["original"], [], roots) if cp.get("original") else []  # none: a new file
+    before = _snapshot(session_dir, cp["original"], [], roots) if cp.get("original") and not same else []  # []: a new file
     after = _snapshot(session_dir, cp.get("modified"), None, roots)
     if before is None or after is None:
         return False
@@ -141,9 +142,11 @@ def _user_changed(session_dir, cp, args, roots=()):
     new = _new_text(args).replace("\r\n", "\n")
     if old:
         old = str(old).replace("\r\n", "\n")
-        if old not in text:
+        count = -1 if args.get("replace_all") else 1
+        # The copy's lines don't say whether the file ended with a line break, so try both.
+        proposed = [t.replace(old, new, count) for t in (text, text[:-1]) if old in t]
+        if not proposed:
             return False
-        proposed = [text.replace(old, new, -1 if args.get("replace_all") else 1)]
     else:  # a whole file, or an append with or without a line break before it
         proposed = [new, text + new, text[:-1] + new]
     return after not in [p.splitlines() for p in proposed]
@@ -186,16 +189,17 @@ def _shell_edits(prefix, command, used):
     return []
 
 
-def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False, after="", shell="", used=None, roots=(), reviewed=None):
+def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False, after="", shell="", used=None, roots=(), reviewed=None, rewritten=None):
     """Kiro records -> Claude records. `calls` and `done` carry tool calls across runs (updated in place).
     `sidechain` marks a subagent's records, as Claude Code does, so they count edits but not turns or time.
     `after` skips records up to that timestamp (already written before Kiro rewrote the file).
     `shell`: the path prefix of shell_edits.py's line counts; the ones read are added to `used`.
     `roots`: the workspace folders.
-    `reviewed`: the edits the user reviewed at the end of a turn (the IDE's Supervised mode), updated in place."""
+    `reviewed`: the edits the user reviewed at the end of a turn (the IDE's Supervised mode), updated in place.
+    `rewritten`: the files a shell command changed this turn, updated in place. Reviewed edits settle within their turn."""
     used = [] if used is None else used
     reviewed = set() if reviewed is None else reviewed
-    rewritten = set()  # files a shell command changed
+    rewritten = set() if rewritten is None else rewritten
     following = _next_originals(lines) if patches else {}
     for raw in lines:
         try:
@@ -211,6 +215,8 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
         if sidechain:
             base["isSidechain"] = True
         kind = p.get("type")
+        if kind == "turn_end" and not sidechain:
+            rewritten.clear()
         if kind == "user" and isinstance(p.get("content"), str):
             yield {**base, "type": "user", "message": {"role": "user", "content": p["content"]}}
         elif kind == "assistant" and p.get("operationType") == "Say":
@@ -269,7 +275,7 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
                     "structuredPatch": [{"lines": _patch(session_dir, cp, args, roots)}],
                 }
                 if tid in reviewed and os.path.realpath(os.path.join(cwd, path)) not in rewritten:
-                    out["toolUseResult"]["userModified"] = _user_changed(session_dir, cp, args, roots)
+                    out["toolUseResult"]["userModified"] = _user_changed(session_dir, cp, args, roots, name == "Write")
             yield out
         elif kind == "turn_end" and p.get("stopReason") == "cancelled":
             stop = [{"type": "text", "text": "[Request interrupted by user]"}]
@@ -322,10 +328,10 @@ def _load_state(path, out, session_dir):
             for n, o in offsets.items():
                 if os.path.exists(os.path.join(session_dir, n)) and os.path.getsize(os.path.join(session_dir, n)) < o:
                     offsets[n] = 0
-            return offsets, dict(st["calls"]), dict(st["done"]), last, set(st.get("reviewed") or [])
+            return offsets, dict(st["calls"]), dict(st["done"]), last, set(st.get("reviewed") or []), set(st.get("rewritten") or [])
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    return {}, {}, {}, {}, set()  # no state, or our own output was cut: rebuild from the start
+    return {}, {}, {}, {}, set(), set()  # no state, or our own output was cut: rebuild from the start
 
 
 def _new_lines(path, offset):
@@ -363,7 +369,7 @@ def main(argv):
                 time.sleep(0.1)
         else:
             return 0  # a parallel hook is converting; its output is current enough
-        offsets, calls, done, last, reviewed = _load_state(out + ".state", out, session_dir)
+        offsets, calls, done, last, reviewed, rewritten = _load_state(out + ".state", out, session_dir)
         fresh = not offsets
         branch = _branch(cwd) if patches and cwd else ""  # coding activity tags the branch and its ticket
         shell = out[: -len(".full.jsonl")] + ".shell" if patches and out.endswith(".full.jsonl") else ""
@@ -373,7 +379,7 @@ def main(argv):
             lines, offsets[name] = _new_lines(os.path.join(session_dir, name), start)
             records = convert(lines, session_dir, cwd, os.path.basename(session_dir), patches, calls, done,
                               branch, sidechain=name != "messages.jsonl", after=last.get(name, "") if start == 0 else "",
-                              shell=shell, used=used, roots=roots, reviewed=reviewed)
+                              shell=shell, used=used, roots=roots, reviewed=reviewed, rewritten=rewritten)
             for raw in reversed(lines):  # newest timestamp read from this file, for a later rewrite
                 try:
                     last[name] = max(last.get(name, ""), str(json.loads(raw).get("timestamp") or ""))
@@ -390,6 +396,7 @@ def main(argv):
             "done": dict(list(done.items())[-MAX_CARRIED:]),
             "last": last,
             "reviewed": [t for t in reviewed if t not in done],  # not logged yet
+            "rewritten": list(rewritten),
         }
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(out) or ".", prefix=".t.")
         with os.fdopen(fd, "w") as f:

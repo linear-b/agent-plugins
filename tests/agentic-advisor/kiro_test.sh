@@ -560,6 +560,18 @@ add_new src/n2.py $'one\n' $'one, by hand\n' n2
 check "activity: a new file the user changed while reviewing it is counted as such" reviewed_edits 2 0 1
 teardown
 
+review_setup   # edits run together share the final copy
+snaps="$(dirname "$SESSION")/snapshots"; mkdir -p "$snaps"/s1/src "$snaps"/s2/src "$snaps"/s3/src
+printf '1\n2\n' > "$snaps/s2/src/app.py"; printf '1\n2\n3\n4\n' > "$snaps/s3/src/app.py"
+add_review i1 i2
+add "$(jq -cn --arg p "$REPO/src/app.py" '{type:"tool_call",toolCallId:"i1",toolName:"fs_write",args:{path:$p,text:"1\n2\n"}}')"
+add "$(jq -cn --arg p "$REPO/src/app.py" '{type:"tool_call",toolCallId:"i2",toolName:"fs_append",args:{path:$p,text:"3\n4\n"}}')"
+ide_edit i1 fs_write s1; ide_edit i2 fs_append s2
+sed -i.bak '/"toolCallId":"i1"/s/,"original":"[^"]*"//' "$SESSION"
+created_then_append() { reviewed_edits 2 0 0 && activity_events | jq -e '.[0].tags | .ai_lines_added == "4" and .ai_lines_deleted == "0"' >/dev/null; }
+check "activity: a new file and an append run together count each line once, and aren't the user's change" created_then_append
+teardown
+
 review_setup
 add_edit src/b.py $'x\nend\n' $'y, by hand\nend\n' e2
 check "activity: without a review, a file that differs isn't the user's change" reviewed_edits 1 0 0
@@ -592,6 +604,44 @@ sh_run "printf 'y;\nend\n' > src/app.py"
 add_review e1
 add_edit src/app.py $'x\nend\n' $'y;\nend\n' e1
 check "activity: a formatter's change to an edited file isn't the user's" reviewed_edits 1 0 0
+teardown
+
+shell_setup   # the formatter's run is read in one run, the review and the edit in the next
+run trigger PreToolUse "$(edit src/app.py)"
+printf 'y\nend\n' > "$REPO/src/app.py"
+sh_run "printf 'y;\nend\n' > src/app.py"
+LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
+await_calls 1; sleep 0.5; rm -f "$T/curl"/*
+add_review e1
+add_edit src/app.py $'x\nend\n' $'y;\nend\n' e1
+check "activity: a formatter's change read in an earlier run still isn't the user's" reviewed_edits 1 0 0
+teardown
+
+shell_setup   # a shell change in an earlier turn doesn't hide the user's change in this one
+sh_run "printf 'x\nend\n' > src/app.py"
+add '{"type":"turn_end","stopReason":"end_turn"}'
+add_review e1
+add_edit src/app.py $'x\nend\n' $'y, by hand\nend\n' e1
+check "activity: the user's change counts on a file a shell command changed in an earlier turn" reviewed_edits 1 0 1
+teardown
+
+review_setup   # the edit adds the final line break the file didn't have
+add_review e1
+add_edit src/b.py 'a x' $'a y\n' e1
+sed -i.bak 's/"newStr":"y"/"newStr":"y\\n"/' "$SESSION"
+check "activity: an edit that adds the final line break isn't the user's change" reviewed_edits 1 0 0
+teardown
+
+add_whole() { # a whole-file write with one copy for before and after. $1 path, $2 text it wrote, $3 accepted, $4 call id
+  add_new "$@"
+  sed -i.bak "/\"toolCallId\":\"$4\"/s/{\"modified\":\(\"[^\"]*\"\)}/{\"original\":\1,\"modified\":\1}/" "$SESSION"
+}
+review_setup
+add_review w1 w2
+add_whole src/w1.py $'one\n' $'one\n' w1
+add_whole src/w2.py $'one\n' $'one, by hand\n' w2
+one_copy() { [ "$(grep -c '"original":' "$SESSION")" = 2 ] && reviewed_edits 2 0 1; }
+check "activity: a whole-file write the user changed counts, even with one copy for before and after" one_copy
 teardown
 
 setup
