@@ -514,10 +514,15 @@ add_shell p2 "gh pr create --fill | tail -3" "a pull request for branch \"x\" al
 add_shell p3 "gh pr create --fill" "$URL" false
 add_shell p4 "gh pr view --json url" "$URL"
 add_shell p5 "echo 'gh pr create' $URL" "gh pr create $URL"
+add_shell p6 "gh pr create --fill 2>/dev/null || gh pr view --json url -q .url" "$URL"
+add_shell p7 "gh pr view 7 --json url; gh pr create --fill" "{\"url\":\"$URL\"}"   # the IDE can log a failed create as a success
+add_shell p8 "gh pr create --dry-run --body x" "$URL"
+add_shell p9 "git checkout -b x || git checkout x; gh pr new --fill" "fatal: a branch named 'x' already exists
+$URL"
 LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
 await_calls 2
-one_pr() { activity_events | jq -e 'length == 1 and (.[0].tags | .prs == "1" and .repo == "widgets")' >/dev/null; }
-check "activity: only a PR that was opened counts, not one viewed, failed or already there" one_pr
+opened_prs() { activity_events | jq -e 'length == 1 and (.[0].tags | .prs == "2" and .repo == "widgets")' >/dev/null; }
+check "activity: only a PR that was opened counts, not one viewed, failed or already there" opened_prs
 teardown
 
 # The IDE's Supervised mode: the user reviews a turn's edits, then Kiro logs each one.
@@ -542,6 +547,19 @@ add_edit src/b.py $'x\nend\n' $'y, by hand\nend\n' e2
 check "activity: an edit the user changed while reviewing it is counted as such" reviewed_edits 2 0 1
 teardown
 
+add_new() { # a file the agent creates has no "before" copy. $1 path, $2 text it wrote, $3 accepted, $4 call id
+  local d="$KIRO_HOME/sessions/9f8e7d6c5b4a3921/$SID/snapshots/a$4/$1"; mkdir -p "$(dirname "$d")"; printf '%s' "$3" > "$d"
+  add "$(jq -cn --arg id "$4" --arg p "$REPO/$1" --arg t "$2" '{type:"tool_call",toolCallId:$id,toolName:"fs_write",args:{path:$p,text:$t}}')"
+  add "$(jq -cn --arg id "$4" --arg sid "$SID" --arg r "$1" '{type:"tool_result",toolCallId:$id,success:true,
+    _meta:{kiro:{checkpoint:{modified:"kiro-snapshot-v2://\($sid):a\($id)/?originalPath%3D\($r)"}}}}')"
+}
+review_setup
+add_review n1 n2
+add_new src/n1.py $'one\n' $'one\n' n1
+add_new src/n2.py $'one\n' $'one, by hand\n' n2
+check "activity: a new file the user changed while reviewing it is counted as such" reviewed_edits 2 0 1
+teardown
+
 review_setup
 add_edit src/b.py $'x\nend\n' $'y, by hand\nend\n' e2
 check "activity: without a review, a file that differs isn't the user's change" reviewed_edits 1 0 0
@@ -557,6 +575,14 @@ add '{"type":"tool_result","toolCallId":"r3","success":false,"content":"{}"}'   
 check "activity: an edit rejected in the review counts as rejected, one a hook held doesn't" reviewed_edits 1 1 0
 held_not_proposed() { activity_events | jq -e '.[0].tags.edits_proposed == "2"' >/dev/null; }
 check "activity: an edit a hook held isn't a proposed one, in the CLI or the IDE" held_not_proposed
+teardown
+
+review_setup   # the review is read in one run, its result in the next
+add_review r1
+LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
+await_calls 1; sleep 0.5; rm -f "$T/curl"/*
+add_call r1 str_replace "$REPO/src/b.py"; add '{"type":"tool_result","toolCallId":"r1","success":false,"content":"{}"}'
+check "activity: a review read in an earlier run still marks its edits" reviewed_edits 0 1 0
 teardown
 
 shell_setup   # the formatter runs after the edit, before the review

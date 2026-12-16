@@ -23,6 +23,7 @@ from urllib.parse import unquote, urlsplit
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "hooks"))
 from shell_command import ShellCommand  # noqa: E402
+from transcript import REJECTED as REJECTIONS  # noqa: E402
 
 # Kiro tool name -> the Claude one the scripts check; others are dropped.
 TOOLS = {
@@ -48,8 +49,11 @@ TOOLS = {
 }
 REJECT = ("reject", "always-reject")
 HOOK_DENIED = "intercepted by PreToolUse hooks"
-REJECTED = "User rejected tool use"  # as Claude Code words it
-PR_URL = re.compile(r"https?://\S+/pull/\d+")
+REJECTED = REJECTIONS[0]  # as Claude Code words it
+PR_URL = re.compile(r"^https?://\S+/pull/\d+\s*$", re.M)  # alone on its line, as `gh pr create` prints it
+PR_EXISTS = re.compile(r"a pull request for branch .* already exists")
+# No PR, or another command that can print a PR's URL alone on its line.
+NOT_OPENED = re.compile(r"\sgh\s+pr\s+(?:view|list)\b[^;&|\n]*\s(?:-q|--jq|-t|--template)\b|\s--dry-run\b")
 
 
 def _input(name, args):
@@ -107,6 +111,10 @@ def _next_originals(lines):
     return out
 
 
+def _new_text(args):
+    return str(args.get("newStr") or args.get("text") or args.get("content") or "")
+
+
 def _patch(session_dir, cp, args, roots=()):
     """The edit's +/- lines: Kiro's before/after snapshots, else the edit's own old/new text."""
     before = after = None
@@ -115,7 +123,7 @@ def _patch(session_dir, cp, args, roots=()):
         before, after = _snapshot(session_dir, cp.get("original"), [], roots), _snapshot(session_dir, cp.get("modified"), None, roots)
     if before is None or after is None:
         before = str(args.get("oldStr") or "").splitlines()
-        after = str(args.get("newStr") or args.get("text") or args.get("content") or "").splitlines()
+        after = _new_text(args).splitlines()
     diff = list(difflib.unified_diff(before, after, lineterm="", n=0))[2:]  # [2:] drops the ---/+++ file headers
     return [l for l in diff if l[:1] in "+-"]
 
@@ -123,12 +131,14 @@ def _patch(session_dir, cp, args, roots=()):
 def _user_changed(session_dir, cp, args, roots=()):
     """Whether the file differs from what the agent proposed. Kiro has no flag for it, but it copies a reviewed file
     when the user accepts it, with whatever they changed. Unknown counts as no."""
-    before = _snapshot(session_dir, cp.get("original"), [], roots)
+    if cp.get("original") == cp.get("modified"):
+        return False
+    before = _snapshot(session_dir, cp["original"], [], roots) if cp.get("original") else []  # none: a new file
     after = _snapshot(session_dir, cp.get("modified"), None, roots)
-    if before is None or after is None or cp["original"] == cp["modified"]:
+    if before is None or after is None:
         return False
     text, old = "".join(line + "\n" for line in before), args.get("oldStr")
-    new = str(args.get("newStr") if old else args.get("text") or args.get("content") or "").replace("\r\n", "\n")
+    new = _new_text(args).replace("\r\n", "\n")
     if old:
         old = str(old).replace("\r\n", "\n")
         if old not in text:
@@ -140,9 +150,12 @@ def _user_changed(session_dir, cp, args, roots=()):
 
 
 def _opened_pr(command, output):
-    """`gh pr create` prints the new PR's URL; when there already is one, it says so and prints that one's."""
-    created = ShellCommand.PR_CREATE.search(ShellCommand(command).code)
-    return bool(created and PR_URL.search(output) and "already exists" not in output)
+    """`gh pr create` prints the new PR's URL; when there already is one, it says so and prints that one's.
+    The IDE can log a failed command as a success, so the output decides. Unclear counts as no."""
+    code = ShellCommand(command).code
+    if not ShellCommand.PR_CREATE.search(code) or NOT_OPENED.search(" " + code):
+        return False
+    return bool(PR_URL.search(output)) and not PR_EXISTS.search(output)
 
 
 def _branch(cwd):
@@ -309,10 +322,10 @@ def _load_state(path, out, session_dir):
             for n, o in offsets.items():
                 if os.path.exists(os.path.join(session_dir, n)) and os.path.getsize(os.path.join(session_dir, n)) < o:
                     offsets[n] = 0
-            return offsets, dict(st["calls"]), dict(st["done"]), last
+            return offsets, dict(st["calls"]), dict(st["done"]), last, set(st.get("reviewed") or [])
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    return {}, {}, {}, {}  # no state, or our own output was cut: rebuild from the start
+    return {}, {}, {}, {}, set()  # no state, or our own output was cut: rebuild from the start
 
 
 def _new_lines(path, offset):
@@ -350,11 +363,11 @@ def main(argv):
                 time.sleep(0.1)
         else:
             return 0  # a parallel hook is converting; its output is current enough
-        offsets, calls, done, last = _load_state(out + ".state", out, session_dir)
+        offsets, calls, done, last, reviewed = _load_state(out + ".state", out, session_dir)
         fresh = not offsets
         branch = _branch(cwd) if patches and cwd else ""  # coding activity tags the branch and its ticket
         shell = out[: -len(".full.jsonl")] + ".shell" if patches and out.endswith(".full.jsonl") else ""
-        chunk, used, reviewed = [], [], set()
+        chunk, used = [], []
         for name in _sources(session_dir):
             start = offsets.get(name, 0)
             lines, offsets[name] = _new_lines(os.path.join(session_dir, name), start)
@@ -376,6 +389,7 @@ def main(argv):
             "calls": dict(list(calls.items())[-MAX_CARRIED:]),
             "done": dict(list(done.items())[-MAX_CARRIED:]),
             "last": last,
+            "reviewed": [t for t in reviewed if t not in done],  # not logged yet
         }
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(out) or ".", prefix=".t.")
         with os.fdopen(fd, "w") as f:
