@@ -390,7 +390,7 @@ teardown
 shell_setup
 sh_run "echo d >> src/app.py"
 full="$KD/$SID.full.jsonl"; mkdir -p "$full.state"; touch "$full.state/x"   # the checkpoint can't be saved
-python3 -I "$PLUGIN/kiro/kiro_transcript.py" "$SESSION" "$full" --patches >/dev/null 2>&1
+python3 -IB "$PLUGIN/kiro/kiro_transcript.py" "$SESSION" "$full" --patches >/dev/null 2>&1
 kept_counts() { compgen -G "$KD/$SID.shell.*.json" >/dev/null && rm -rf "$full.state" "$full" && shell_total 1 0 && left_clean; }
 check "shell edits: counts survive a run that dies before saving its checkpoint" kept_counts
 teardown
@@ -498,6 +498,74 @@ LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
 await_calls 2
 steered() { activity_events | jq -e '.[0].tags | .tool_rejections == "1" and .interrupts == "1" and .turns_steered == "1"' >/dev/null; }
 check "activity: a rejected edit and a cancelled turn count as steering" steered
+teardown
+
+# A shell command with its output, as Kiro logs it. $1 call id, $2 command, $3 output, $4 success (default true)
+add_shell() {
+  add "$(jq -cn --arg id "$1" --arg c "$2" '{type:"tool_call",toolCallId:$id,toolName:"execute_bash",args:{command:$c}}')"
+  add "$(jq -cn --arg id "$1" --arg o "$3" --argjson ok "${4:-true}" '{type:"tool_result",toolCallId:$id,success:$ok,content:"Output:\n\($o)\n\n\nExit Code: 0"}')"
+}
+URL="https://github.com/acme/widgets/pull/7"
+setup
+jq -n --arg r "$REPO" '{workspacePaths: [$r]}' > "$(dirname "$SESSION")/session.json"
+add_skill; add_say "$LOW"
+add_shell p1 "git push && gh pr create --fill" "$URL"
+add_shell p2 "gh pr create --fill | tail -3" "a pull request for branch \"x\" already exists: $URL"
+add_shell p3 "gh pr create --fill" "$URL" false
+add_shell p4 "gh pr view --json url" "$URL"
+add_shell p5 "echo 'gh pr create' $URL" "gh pr create $URL"
+LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
+await_calls 2
+one_pr() { activity_events | jq -e 'length == 1 and (.[0].tags | .prs == "1" and .repo == "widgets")' >/dev/null; }
+check "activity: only a PR that was opened counts, not one viewed, failed or already there" one_pr
+teardown
+
+# The IDE's Supervised mode: the user reviews a turn's edits, then Kiro logs each one.
+add_review() { # the reviewed edits' call ids
+  add "$(jq -cn --arg p "$REPO/src/app.py" '{type:"pending_interaction",interactionType:"tool_approval",toolCallId:"turn_approval_1",question:"Review changes",
+    _meta:{kiro:{type:"turn_approval",files:[$ARGS.positional[] | {path:$p,toolCallId:.}]}}}' --args "$@")"
+}
+review_setup() {
+  setup
+  jq -n --arg r "$REPO" '{workspacePaths: [$r]}' > "$(dirname "$SESSION")/session.json"
+  add_skill; add_say "$LOW"
+}
+reviewed_edits() { # $1 applied, $2 rejected, $3 changed by the user
+  LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
+  await_calls 2
+  activity_events | jq -e --arg a "$1" --arg r "$2" --arg u "$3" '.[0].tags | .edits_applied == $a and .edits_rejected == $r and .edits_user_modified == $u' >/dev/null
+}
+review_setup   # add_edit proposes x -> y
+add_review e1 e2
+add_edit src/a.py $'x\nend\n' $'y\nend\n' e1
+add_edit src/b.py $'x\nend\n' $'y, by hand\nend\n' e2
+check "activity: an edit the user changed while reviewing it is counted as such" reviewed_edits 2 0 1
+teardown
+
+review_setup
+add_edit src/b.py $'x\nend\n' $'y, by hand\nend\n' e2
+check "activity: without a review, a file that differs isn't the user's change" reviewed_edits 1 0 0
+teardown
+
+review_setup
+add_review e1 r1
+add_edit src/a.py $'x\n' $'y\n' e1
+add_call r1 str_replace "$REPO/src/b.py"; add '{"type":"tool_result","toolCallId":"r1","success":false,"content":"{}"}'
+add_call r2 str_replace "$REPO/src/b.py"; add '{"type":"tool_result","toolCallId":"r2","success":false,"content":"intercepted by PreToolUse hooks"}'
+add "$(jq -cn --arg p "$REPO/src/b.py" '{type:"tool_call",toolCallId:"r3",toolName:"str_replace",status:"denied",args:{path:$p,oldStr:"x",newStr:"y"}}')"
+add '{"type":"tool_result","toolCallId":"r3","success":false,"content":"{}"}'   # held in the IDE
+check "activity: an edit rejected in the review counts as rejected, one a hook held doesn't" reviewed_edits 1 1 0
+held_not_proposed() { activity_events | jq -e '.[0].tags.edits_proposed == "2"' >/dev/null; }
+check "activity: an edit a hook held isn't a proposed one, in the CLI or the IDE" held_not_proposed
+teardown
+
+shell_setup   # the formatter runs after the edit, before the review
+run trigger PreToolUse "$(edit src/app.py)"
+printf 'y\nend\n' > "$REPO/src/app.py"
+sh_run "printf 'y;\nend\n' > src/app.py"
+add_review e1
+add_edit src/app.py $'x\nend\n' $'y;\nend\n' e1
+check "activity: a formatter's change to an edited file isn't the user's" reviewed_edits 1 0 0
 teardown
 
 setup

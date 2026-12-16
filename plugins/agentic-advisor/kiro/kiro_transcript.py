@@ -14,11 +14,15 @@ import glob
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
 from urllib.parse import unquote, urlsplit
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "hooks"))
+from shell_command import ShellCommand  # noqa: E402
 
 # Kiro tool name -> the Claude one the scripts check; others are dropped.
 TOOLS = {
@@ -44,6 +48,8 @@ TOOLS = {
 }
 REJECT = ("reject", "always-reject")
 HOOK_DENIED = "intercepted by PreToolUse hooks"
+REJECTED = "User rejected tool use"  # as Claude Code words it
+PR_URL = re.compile(r"https?://\S+/pull/\d+")
 
 
 def _input(name, args):
@@ -114,6 +120,31 @@ def _patch(session_dir, cp, args, roots=()):
     return [l for l in diff if l[:1] in "+-"]
 
 
+def _user_changed(session_dir, cp, args, roots=()):
+    """Whether the file differs from what the agent proposed. Kiro has no flag for it, but it copies a reviewed file
+    when the user accepts it, with whatever they changed. Unknown counts as no."""
+    before = _snapshot(session_dir, cp.get("original"), [], roots)
+    after = _snapshot(session_dir, cp.get("modified"), None, roots)
+    if before is None or after is None or cp["original"] == cp["modified"]:
+        return False
+    text, old = "".join(line + "\n" for line in before), args.get("oldStr")
+    new = str(args.get("newStr") if old else args.get("text") or args.get("content") or "").replace("\r\n", "\n")
+    if old:
+        old = str(old).replace("\r\n", "\n")
+        if old not in text:
+            return False
+        proposed = [text.replace(old, new, -1 if args.get("replace_all") else 1)]
+    else:  # a whole file, or an append with or without a line break before it
+        proposed = [new, text + new, text[:-1] + new]
+    return after not in [p.splitlines() for p in proposed]
+
+
+def _opened_pr(command, output):
+    """`gh pr create` prints the new PR's URL; when there already is one, it says so and prints that one's."""
+    created = ShellCommand.PR_CREATE.search(ShellCommand(command).code)
+    return bool(created and PR_URL.search(output) and "already exists" not in output)
+
+
 def _branch(cwd):
     try:
         out = subprocess.run(["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, timeout=3)
@@ -142,13 +173,16 @@ def _shell_edits(prefix, command, used):
     return []
 
 
-def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False, after="", shell="", used=None, roots=()):
+def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False, after="", shell="", used=None, roots=(), reviewed=None):
     """Kiro records -> Claude records. `calls` and `done` carry tool calls across runs (updated in place).
     `sidechain` marks a subagent's records, as Claude Code does, so they count edits but not turns or time.
     `after` skips records up to that timestamp (already written before Kiro rewrote the file).
     `shell`: the path prefix of shell_edits.py's line counts; the ones read are added to `used`.
-    `roots`: the workspace folders."""
+    `roots`: the workspace folders.
+    `reviewed`: the edits the user reviewed at the end of a turn (the IDE's Supervised mode), updated in place."""
     used = [] if used is None else used
+    reviewed = set() if reviewed is None else reviewed
+    rewritten = set()  # files a shell command changed
     following = _next_originals(lines) if patches else {}
     for raw in lines:
         try:
@@ -175,13 +209,17 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
             if not name or not tid or tid in calls:
                 continue
             args = p.get("args") if isinstance(p.get("args"), dict) else {}
-            calls[tid] = [name, args]
+            calls[tid] = [name, args, p.get("status")]
             use = {"type": "tool_use", "id": tid, "name": name, "input": _input(name, args)}
             yield {**base, "type": "assistant", "message": {"role": "assistant", "content": [use]}}
         elif kind == "sub_agent_start" and p.get("subSessionId"):
             # Kiro logs a subagent spawn as this record, not as a tool call.
             use = {"type": "tool_use", "id": p["subSessionId"], "name": "Agent", "input": {}}
             yield {**base, "type": "assistant", "message": {"role": "assistant", "content": [use]}}
+        elif kind == "pending_interaction":
+            meta = (p.get("_meta") or {}).get("kiro") or {}
+            if meta.get("type") == "turn_approval":
+                reviewed.update(f.get("toolCallId") for f in meta.get("files") or [] if isinstance(f, dict))
         elif kind in ("interaction_resolved", "tool_result"):
             tid = p.get("toolCallId")
             if tid not in calls or tid in done:
@@ -189,20 +227,25 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
             if kind == "interaction_resolved":
                 if p.get("selectedOption") not in REJECT:
                     continue
-                ok, text = False, "User rejected tool use"
+                ok, text = False, REJECTED
             else:
                 text = p.get("content") if isinstance(p.get("content"), str) else ""
                 ok = bool(p.get("success"))
-                if HOOK_DENIED in text:
+                if not ok and tid in reviewed:
+                    text = REJECTED  # Kiro put the file back and logs a failed edit
+                elif HOOK_DENIED in text or (not ok and "denied" in calls[tid][2:]):  # the IDE gives no reason
                     text = f"PreToolUse:{calls[tid][0]} hook error: {text}"  # as Claude Code words it
             done[tid] = 1
             result = {"type": "tool_result", "tool_use_id": tid, "content": "" if ok else text, "is_error": not ok}
             out = {**base, "type": "user", "message": {"role": "user", "content": [result]}}
-            name, args = calls[tid]
+            name, args = calls[tid][:2]
             if shell and name == "Bash":  # a failed command may have edited files too
                 files = _shell_edits(shell, str(args.get("command") or ""), used)
+                rewritten.update(os.path.realpath(f["filePath"]) for f in files)
                 if files:
                     out["toolUseResult"] = {"bashEditDiff": {"files": files}}
+            if ok and patches and name == "Bash" and _opened_pr(str(args.get("command") or ""), text):
+                out.setdefault("toolUseResult", {})["gitOperation"] = {"pr": {"action": "created"}}
             path = p.get("filePath") or args.get("path") or args.get("file_path")  # the IDE's result has no filePath
             if ok and patches and name in ("Edit", "Write") and path:
                 cp = _checkpoint(p)
@@ -212,6 +255,8 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
                     "filePath": path,
                     "structuredPatch": [{"lines": _patch(session_dir, cp, args, roots)}],
                 }
+                if tid in reviewed and os.path.realpath(os.path.join(cwd, path)) not in rewritten:
+                    out["toolUseResult"]["userModified"] = _user_changed(session_dir, cp, args, roots)
             yield out
         elif kind == "turn_end" and p.get("stopReason") == "cancelled":
             stop = [{"type": "text", "text": "[Request interrupted by user]"}]
@@ -309,13 +354,13 @@ def main(argv):
         fresh = not offsets
         branch = _branch(cwd) if patches and cwd else ""  # coding activity tags the branch and its ticket
         shell = out[: -len(".full.jsonl")] + ".shell" if patches and out.endswith(".full.jsonl") else ""
-        chunk, used = [], []
+        chunk, used, reviewed = [], [], set()
         for name in _sources(session_dir):
             start = offsets.get(name, 0)
             lines, offsets[name] = _new_lines(os.path.join(session_dir, name), start)
             records = convert(lines, session_dir, cwd, os.path.basename(session_dir), patches, calls, done,
                               branch, sidechain=name != "messages.jsonl", after=last.get(name, "") if start == 0 else "",
-                              shell=shell, used=used, roots=roots)
+                              shell=shell, used=used, roots=roots, reviewed=reviewed)
             for raw in reversed(lines):  # newest timestamp read from this file, for a later rewrite
                 try:
                     last[name] = max(last.get(name, ""), str(json.loads(raw).get("timestamp") or ""))
