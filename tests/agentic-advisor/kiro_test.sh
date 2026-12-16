@@ -390,7 +390,7 @@ teardown
 shell_setup
 sh_run "echo d >> src/app.py"
 full="$KD/$SID.full.jsonl"; mkdir -p "$full.state"; touch "$full.state/x"   # the checkpoint can't be saved
-python3 -I "$PLUGIN/kiro/kiro_transcript.py" "$SESSION" "$full" --patches >/dev/null 2>&1
+python3 -IB "$PLUGIN/kiro/kiro_transcript.py" "$SESSION" "$full" --patches >/dev/null 2>&1
 kept_counts() { compgen -G "$KD/$SID.shell.*.json" >/dev/null && rm -rf "$full.state" "$full" && shell_total 1 0 && left_clean; }
 check "shell edits: counts survive a run that dies before saving its checkpoint" kept_counts
 teardown
@@ -498,6 +498,176 @@ LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
 await_calls 2
 steered() { activity_events | jq -e '.[0].tags | .tool_rejections == "1" and .interrupts == "1" and .turns_steered == "1"' >/dev/null; }
 check "activity: a rejected edit and a cancelled turn count as steering" steered
+teardown
+
+# A shell command with its output, as Kiro logs it. $1 call id, $2 command, $3 output, $4 success (default true)
+add_shell() {
+  add "$(jq -cn --arg id "$1" --arg c "$2" '{type:"tool_call",toolCallId:$id,toolName:"execute_bash",args:{command:$c}}')"
+  add "$(jq -cn --arg id "$1" --arg o "$3" --argjson ok "${4:-true}" '{type:"tool_result",toolCallId:$id,success:$ok,content:"Output:\n\($o)\n\n\nExit Code: 0"}')"
+}
+URL="https://github.com/acme/widgets/pull/7"
+setup
+jq -n --arg r "$REPO" '{workspacePaths: [$r]}' > "$(dirname "$SESSION")/session.json"
+add_skill; add_say "$LOW"
+add_shell p1 "git push && gh pr create --fill" "$URL"
+add_shell p2 "gh pr create --fill | tail -3" "a pull request for branch \"x\" already exists: $URL"
+add_shell p3 "gh pr create --fill" "$URL" false
+add_shell p4 "gh pr view --json url" "$URL"
+add_shell p5 "echo 'gh pr create' $URL" "gh pr create $URL"
+add_shell p6 "gh pr create --fill 2>/dev/null || gh pr view --json url -q .url" "$URL"
+add_shell p7 "gh pr view 7 --json url; gh pr create --fill" "{\"url\":\"$URL\"}"   # the IDE can log a failed create as a success
+add_shell p8 "gh pr create --dry-run --body x" "$URL"
+add_shell p9 "git checkout -b x || git checkout x; gh pr new --fill" "fatal: a branch named 'x' already exists
+$URL"
+LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
+await_calls 2
+opened_prs() { activity_events | jq -e 'length == 1 and (.[0].tags | .prs == "2" and .repo == "widgets")' >/dev/null; }
+check "activity: only a PR that was opened counts, not one viewed, failed or already there" opened_prs
+teardown
+
+# The IDE's Supervised mode: the user reviews a turn's edits, then Kiro logs each one.
+add_review() { # the reviewed edits' call ids
+  add "$(jq -cn --arg p "$REPO/src/app.py" '{type:"pending_interaction",interactionType:"tool_approval",toolCallId:"turn_approval_1",question:"Review changes",
+    _meta:{kiro:{type:"turn_approval",files:[$ARGS.positional[] | {path:$p,toolCallId:.}]}}}' --args "$@")"
+}
+review_setup() {
+  setup
+  jq -n --arg r "$REPO" '{workspacePaths: [$r]}' > "$(dirname "$SESSION")/session.json"
+  add_skill; add_say "$LOW"
+}
+reviewed_edits() { # $1 applied, $2 rejected, $3 changed by the user
+  LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
+  await_calls 2
+  activity_events | jq -e --arg a "$1" --arg r "$2" --arg u "$3" '.[0].tags | .edits_applied == $a and .edits_rejected == $r and .edits_user_modified == $u' >/dev/null
+}
+review_setup   # add_edit proposes x -> y
+add_review e1 e2
+add_edit src/a.py $'x\nend\n' $'y\nend\n' e1
+add_edit src/b.py $'x\nend\n' $'y, by hand\nend\n' e2
+check "activity: an edit the user changed while reviewing it is counted as such" reviewed_edits 2 0 1
+teardown
+
+add_new() { # a file the agent creates has no "before" copy. $1 path, $2 text it wrote, $3 accepted, $4 call id
+  local d="$KIRO_HOME/sessions/9f8e7d6c5b4a3921/$SID/snapshots/a$4/$1"; mkdir -p "$(dirname "$d")"; printf '%s' "$3" > "$d"
+  add "$(jq -cn --arg id "$4" --arg p "$REPO/$1" --arg t "$2" '{type:"tool_call",toolCallId:$id,toolName:"fs_write",args:{path:$p,text:$t}}')"
+  add "$(jq -cn --arg id "$4" --arg sid "$SID" --arg r "$1" '{type:"tool_result",toolCallId:$id,success:true,
+    _meta:{kiro:{checkpoint:{modified:"kiro-snapshot-v2://\($sid):a\($id)/?originalPath%3D\($r)"}}}}')"
+}
+review_setup
+add_review n1 n2
+add_new src/n1.py $'one\n' $'one\n' n1
+add_new src/n2.py $'one\n' $'one, by hand\n' n2
+check "activity: a new file the user changed while reviewing it is counted as such" reviewed_edits 2 0 1
+teardown
+
+review_setup   # edits run together share the final copy
+snaps="$(dirname "$SESSION")/snapshots"; mkdir -p "$snaps"/s1/src "$snaps"/s2/src "$snaps"/s3/src
+printf '1\n2\n' > "$snaps/s2/src/app.py"; printf '1\n2\n3\n4\n' > "$snaps/s3/src/app.py"
+add_review i1 i2
+add "$(jq -cn --arg p "$REPO/src/app.py" '{type:"tool_call",toolCallId:"i1",toolName:"fs_write",args:{path:$p,text:"1\n2\n"}}')"
+add "$(jq -cn --arg p "$REPO/src/app.py" '{type:"tool_call",toolCallId:"i2",toolName:"fs_append",args:{path:$p,text:"3\n4\n"}}')"
+ide_edit i1 fs_write s1; ide_edit i2 fs_append s2
+sed -i.bak '/"toolCallId":"i1"/s/,"original":"[^"]*"//' "$SESSION"
+created_then_append() { reviewed_edits 2 0 0 && activity_events | jq -e '.[0].tags | .ai_lines_added == "4" and .ai_lines_deleted == "0"' >/dev/null; }
+check "activity: a new file and an append run together count each line once, and aren't the user's change" created_then_append
+teardown
+
+review_setup
+add_edit src/b.py $'x\nend\n' $'y, by hand\nend\n' e2
+check "activity: without a review, a file that differs isn't the user's change" reviewed_edits 1 0 0
+teardown
+
+review_setup
+add_review e1 r1
+add_edit src/a.py $'x\n' $'y\n' e1
+add_call r1 str_replace "$REPO/src/b.py"; add '{"type":"tool_result","toolCallId":"r1","success":false,"content":"{}"}'
+add_call r2 str_replace "$REPO/src/b.py"; add '{"type":"tool_result","toolCallId":"r2","success":false,"content":"intercepted by PreToolUse hooks"}'
+add "$(jq -cn --arg p "$REPO/src/b.py" '{type:"tool_call",toolCallId:"r3",toolName:"str_replace",status:"denied",args:{path:$p,oldStr:"x",newStr:"y"}}')"
+add '{"type":"tool_result","toolCallId":"r3","success":false,"content":"{}"}'   # held in the IDE
+check "activity: an edit rejected in the review counts as rejected, one a hook held doesn't" reviewed_edits 1 1 0
+held_not_proposed() { activity_events | jq -e '.[0].tags.edits_proposed == "2"' >/dev/null; }
+check "activity: an edit a hook held isn't a proposed one, in the CLI or the IDE" held_not_proposed
+teardown
+
+review_setup   # the review is read in one run, its result in the next
+add_review r1
+LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
+await_calls 1; sleep 0.5; rm -f "$T/curl"/*
+add_call r1 str_replace "$REPO/src/b.py"; add '{"type":"tool_result","toolCallId":"r1","success":false,"content":"{}"}'
+check "activity: a review read in an earlier run still marks its edits" reviewed_edits 0 1 0
+teardown
+
+proposed_first() { touch -t 202001010000 "$KIRO_HOME/sessions/9f8e7d6c5b4a3921/$SID/snapshots/b$1/src/app.py"; }  # its "before" copy is older than the shell command
+shell_setup   # the formatter runs after the edit, before the review
+run trigger PreToolUse "$(edit src/app.py)"
+printf 'y\nend\n' > "$REPO/src/app.py"
+sh_run "printf 'y;\nend\n' > src/app.py"
+add_review e1
+add_edit src/app.py $'x\nend\n' $'y;\nend\n' e1; proposed_first e1
+check "activity: a formatter's change to an edited file isn't the user's" reviewed_edits 1 0 0
+teardown
+
+shell_setup   # the formatter's run is read in one run, the review and the edit in the next
+run trigger PreToolUse "$(edit src/app.py)"
+printf 'y\nend\n' > "$REPO/src/app.py"
+sh_run "printf 'y;\nend\n' > src/app.py"
+LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
+await_calls 1; sleep 0.5; rm -f "$T/curl"/*
+add_review e1
+add_edit src/app.py $'x\nend\n' $'y;\nend\n' e1; proposed_first e1
+check "activity: a formatter's change read in an earlier run still isn't the user's" reviewed_edits 1 0 0
+teardown
+
+shell_setup   # a shell change in an earlier turn doesn't hide the user's change in this one
+sh_run "printf 'x\nend\n' > src/app.py"
+add '{"type":"turn_end","stopReason":"end_turn"}'
+add_review e1
+add_edit src/app.py $'x\nend\n' $'y, by hand\nend\n' e1; proposed_first e1
+check "activity: the user's change counts on a file a shell command changed in an earlier turn" reviewed_edits 1 0 1
+teardown
+
+shell_setup   # the shell command ran before the edit, so Kiro's "before" copy is newer
+sh_run "printf 'x\nend\n' > src/app.py"
+add_review e1
+add_edit src/app.py $'x\nend\n' $'y, by hand\nend\n' e1
+check "activity: the user's change counts on a file a shell command changed before the edit" reviewed_edits 1 0 1
+teardown
+
+review_setup   # the edit adds the final line break the file didn't have
+add_review e1
+add_edit src/b.py 'a x' $'a y\n' e1
+sed -i.bak 's/"newStr":"y"/"newStr":"y\\n"/' "$SESSION"
+check "activity: an edit that adds the final line break isn't the user's change" reviewed_edits 1 0 0
+teardown
+
+add_whole() { # a whole-file write with one copy for before and after. $1 path, $2 text it wrote, $3 accepted, $4 call id
+  add_new "$@"
+  sed -i.bak "/\"toolCallId\":\"$4\"/s/{\"modified\":\(\"[^\"]*\"\)}/{\"original\":\1,\"modified\":\1}/" "$SESSION"
+}
+review_setup
+add_review w1 w2 w3
+add_whole src/w1.py $'one\n' $'one\n' w1
+add_whole src/w2.py $'one\n' $'one, by hand\n' w2
+add_whole src/w3.py $'b\n' $'a\nb\n' w3   # a line kept from the old file
+one_copy() { [ "$(grep -c '"original":' "$SESSION")" = 3 ] && reviewed_edits 3 0 2; }
+check "activity: a whole-file write the user changed counts, even with one copy for before and after" one_copy
+teardown
+
+review_setup   # an append the user cut down to its own text
+add_review a1 a2
+add_edit src/a.py $'a\n' $'a\ny' a1; add_edit src/b.py $'a\n' 'y' a2
+sed -i.bak 's/"toolName":"str_replace"/"toolName":"fs_append"/; s/"oldStr":"x","newStr":"y"/"text":"y"/' "$SESSION"
+check "activity: an append must keep the file's old lines to count as unchanged" reviewed_edits 2 0 1
+teardown
+
+review_setup   # the write has one copy for before and after, the one the append ended on
+snaps="$(dirname "$SESSION")/snapshots"; mkdir -p "$snaps"/s2/src "$snaps"/s3/src
+printf '1\n2\n' > "$snaps/s2/src/app.py"; printf '1\n2\n3\n4\n' > "$snaps/s3/src/app.py"
+add_review i1 i2
+add "$(jq -cn --arg p "$REPO/src/app.py" '{type:"tool_call",toolCallId:"i1",toolName:"fs_write",args:{path:$p,text:"1\n2\n"}}')"
+add "$(jq -cn --arg p "$REPO/src/app.py" '{type:"tool_call",toolCallId:"i2",toolName:"fs_append",args:{path:$p,text:"3\n4\n"}}')"
+ide_edit i1 fs_write s3; ide_edit i2 fs_append s2
+check "activity: a reviewed whole-file write isn't the user's change because of the append after it" reviewed_edits 2 0 0
 teardown
 
 setup

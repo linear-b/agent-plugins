@@ -24,7 +24,7 @@ class ShellCommand:
     )
     # Claude Code tags a commit from git's output, so a quiet `git commit -q` needs this fallback.
     COMMIT = re.compile(GIT + r"commit\b(?![^;&|\n]*--dry-run)")
-    PR_CREATE = re.compile(START + ENV + r"gh\s+pr\s+create\b")
+    PR_CREATE = re.compile(START + ENV + r"gh\s+pr\s+(?:create|new)\b")
     CD = re.compile(START + rf"(?:(?:cd|pushd)[ \t]+({WORD})|popd\b)")
     # Comments too: they run nothing, and an apostrophe in one opens no quote.
     QUOTED = re.compile(r"""\\.|(?<![^\s;&|(])\#[^\n]*|"(?:[^"\\]|\\.)*"|'[^']*'""", re.S)

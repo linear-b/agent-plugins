@@ -14,11 +14,16 @@ import glob
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
 from urllib.parse import unquote, urlsplit
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "hooks"))
+from shell_command import ShellCommand  # noqa: E402
+from transcript import REJECTED as REJECTIONS  # noqa: E402
 
 # Kiro tool name -> the Claude one the scripts check; others are dropped.
 TOOLS = {
@@ -44,6 +49,11 @@ TOOLS = {
 }
 REJECT = ("reject", "always-reject")
 HOOK_DENIED = "intercepted by PreToolUse hooks"
+REJECTED = REJECTIONS[0]  # as Claude Code words it
+PR_URL = re.compile(r"^https?://\S+/pull/\d+\s*$", re.M)  # alone on its line, as `gh pr create` prints it
+PR_EXISTS = re.compile(r"a pull request for branch .* already exists")
+# No PR, or another command that can print a PR's URL alone on its line.
+NOT_OPENED = re.compile(r"\sgh\s+pr\s+(?:view|list)\b[^;&|\n]*\s(?:-q|--jq|-t|--template)\b|\s--dry-run\b")
 
 
 def _input(name, args):
@@ -57,8 +67,8 @@ def _input(name, args):
     return {"file_path": args.get("path") or args.get("file_path") or ""}
 
 
-def _snapshot(session_dir, uri, missing=None, roots=()):
-    """kiro-snapshot-v2://<session>:<id>/?originalPath=<path> -> that file's lines (`missing` if absent)."""
+def _snapshot_path(session_dir, uri, roots=()):
+    """kiro-snapshot-v2://<session>:<id>/?originalPath=<path> -> where Kiro keeps that copy."""
     if not uri:
         return None
     u = urlsplit(uri)
@@ -71,7 +81,14 @@ def _snapshot(session_dir, uri, missing=None, roots=()):
     rel = next((rel[len(r) + 1 :] for r in roots if rel.startswith(r + "/")), rel)
     if not snap or not rel or os.path.isabs(rel) or ".." in rel.split("/") or "/" in snap or snap == "..":
         return None
-    path = os.path.join(session_dir, "snapshots", snap, rel)
+    return os.path.join(session_dir, "snapshots", snap, rel)
+
+
+def _snapshot(session_dir, uri, missing=None, roots=()):
+    """That copy's lines (`missing` if absent)."""
+    path = _snapshot_path(session_dir, uri, roots)
+    if not path:
+        return None
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             return f.read().splitlines()
@@ -94,11 +111,15 @@ def _next_originals(lines):
             cp = _checkpoint(p) if p.get("type") == "tool_result" and p.get("success") else {}
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
-        if cp.get("modified") and cp.get("original"):
-            if cp["modified"] in last:
+        if cp.get("modified"):  # no "original": the edit created the file
+            if cp.get("original") and cp["modified"] in last:
                 out[last[cp["modified"]]] = cp["original"]
             last[cp["modified"]] = p.get("toolCallId")
     return out
+
+
+def _new_text(args):
+    return str(args.get("newStr") or args.get("text") or args.get("content") or "")
 
 
 def _patch(session_dir, cp, args, roots=()):
@@ -109,9 +130,52 @@ def _patch(session_dir, cp, args, roots=()):
         before, after = _snapshot(session_dir, cp.get("original"), [], roots), _snapshot(session_dir, cp.get("modified"), None, roots)
     if before is None or after is None:
         before = str(args.get("oldStr") or "").splitlines()
-        after = str(args.get("newStr") or args.get("text") or args.get("content") or "").splitlines()
+        after = _new_text(args).splitlines()
     diff = list(difflib.unified_diff(before, after, lineterm="", n=0))[2:]  # [2:] drops the ---/+++ file headers
     return [l for l in diff if l[:1] in "+-"]
+
+
+def _user_changed(session_dir, cp, args, roots=(), whole=False):
+    """Whether the file differs from what the agent proposed. Kiro has no flag for it, but it copies a reviewed file
+    when the user accepts it, with whatever they changed. Unknown counts as no. `whole`: it wrote the whole file."""
+    after, new = _snapshot(session_dir, cp.get("modified"), None, roots), _new_text(args).replace("\r\n", "\n")
+    if after is None:
+        return False
+    if whole:
+        return after != new.splitlines()
+    before = _snapshot(session_dir, cp["original"], [], roots) if cp.get("original") else []  # []: a new file
+    if before is None:
+        return False
+    text, old = "".join(line + "\n" for line in before), args.get("oldStr")
+    if old:
+        old = str(old).replace("\r\n", "\n")
+        count = -1 if args.get("replace_all") else 1
+        # The copy's lines don't say whether the file ended with a line break, so try both.
+        proposed = [t.replace(old, new, count) for t in (text, text[:-1]) if old in t]
+        if not proposed:
+            return False
+    else:  # an append, with or without a line break before it
+        proposed = [text + new, text[:-1] + new]
+    return after not in [p.splitlines() for p in proposed]
+
+
+def _before_edit(session_dir, cp, at, roots=()):
+    """Whether a shell command that ended at `at` ran before the edit: Kiro copies the file when the edit is proposed,
+    but logs the edit only after the review. Unknown counts as no."""
+    path = _snapshot_path(session_dir, cp.get("original"), roots)
+    try:
+        return bool(path) and cp["original"] != cp.get("modified") and os.stat(path).st_mtime_ns > at
+    except OSError:
+        return False
+
+
+def _opened_pr(command, output):
+    """`gh pr create` prints the new PR's URL; when there already is one, it says so and prints that one's.
+    The IDE can log a failed command as a success, so the output decides. Unclear counts as no."""
+    code = ShellCommand(command).code
+    if not ShellCommand.PR_CREATE.search(code) or NOT_OPENED.search(" " + code):
+        return False
+    return bool(PR_URL.search(output)) and not PR_EXISTS.search(output)
 
 
 def _branch(cwd):
@@ -127,7 +191,7 @@ def command_hash(command):
 
 
 def _shell_edits(prefix, command, used):
-    """The line changes shell_edits.py counted for this command's earliest unread run, as a Claude diff.
+    """The line changes shell_edits.py counted for this command's earliest unread run, as a Claude diff, and its time.
     Its file is added to `used`, to delete once this run is saved."""
     for path in sorted(glob.glob(f"{glob.escape(prefix)}.*.{command_hash(command)}.json")):
         if path in used:
@@ -136,19 +200,24 @@ def _shell_edits(prefix, command, used):
         try:
             with open(path) as f:
                 files = json.load(f)
-            return [{"filePath": e["filePath"], "hunks": [{"lines": ["+"] * e["added"] + ["-"] * e["deleted"]}]} for e in files]
+            at = int(path[len(prefix) + 1 :].split(".")[0])
+            return [{"filePath": e["filePath"], "hunks": [{"lines": ["+"] * e["added"] + ["-"] * e["deleted"]}]} for e in files], at
         except (OSError, ValueError, KeyError, TypeError):
             continue
-    return []
+    return [], 0
 
 
-def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False, after="", shell="", used=None, roots=()):
+def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False, after="", shell="", used=None, roots=(), reviewed=None, rewritten=None):
     """Kiro records -> Claude records. `calls` and `done` carry tool calls across runs (updated in place).
     `sidechain` marks a subagent's records, as Claude Code does, so they count edits but not turns or time.
     `after` skips records up to that timestamp (already written before Kiro rewrote the file).
     `shell`: the path prefix of shell_edits.py's line counts; the ones read are added to `used`.
-    `roots`: the workspace folders."""
+    `roots`: the workspace folders.
+    `reviewed`: the edits the user reviewed at the end of a turn (the IDE's Supervised mode), updated in place.
+    `rewritten`: the files a shell command changed this turn -> when, updated in place. Reviewed edits settle within their turn."""
     used = [] if used is None else used
+    reviewed = set() if reviewed is None else reviewed
+    rewritten = {} if rewritten is None else rewritten
     following = _next_originals(lines) if patches else {}
     for raw in lines:
         try:
@@ -164,6 +233,8 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
         if sidechain:
             base["isSidechain"] = True
         kind = p.get("type")
+        if kind == "turn_end" and not sidechain:
+            rewritten.clear()
         if kind == "user" and isinstance(p.get("content"), str):
             yield {**base, "type": "user", "message": {"role": "user", "content": p["content"]}}
         elif kind == "assistant" and p.get("operationType") == "Say":
@@ -175,13 +246,17 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
             if not name or not tid or tid in calls:
                 continue
             args = p.get("args") if isinstance(p.get("args"), dict) else {}
-            calls[tid] = [name, args]
+            calls[tid] = [name, args, p.get("status")]
             use = {"type": "tool_use", "id": tid, "name": name, "input": _input(name, args)}
             yield {**base, "type": "assistant", "message": {"role": "assistant", "content": [use]}}
         elif kind == "sub_agent_start" and p.get("subSessionId"):
             # Kiro logs a subagent spawn as this record, not as a tool call.
             use = {"type": "tool_use", "id": p["subSessionId"], "name": "Agent", "input": {}}
             yield {**base, "type": "assistant", "message": {"role": "assistant", "content": [use]}}
+        elif kind == "pending_interaction":
+            meta = (p.get("_meta") or {}).get("kiro") or {}
+            if meta.get("type") == "turn_approval":
+                reviewed.update(f.get("toolCallId") for f in meta.get("files") or [] if isinstance(f, dict))
         elif kind in ("interaction_resolved", "tool_result"):
             tid = p.get("toolCallId")
             if tid not in calls or tid in done:
@@ -189,29 +264,38 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
             if kind == "interaction_resolved":
                 if p.get("selectedOption") not in REJECT:
                     continue
-                ok, text = False, "User rejected tool use"
+                ok, text = False, REJECTED
             else:
                 text = p.get("content") if isinstance(p.get("content"), str) else ""
                 ok = bool(p.get("success"))
-                if HOOK_DENIED in text:
+                if not ok and tid in reviewed:
+                    text = REJECTED  # Kiro put the file back and logs a failed edit
+                elif HOOK_DENIED in text or (not ok and "denied" in calls[tid][2:]):  # the IDE gives no reason
                     text = f"PreToolUse:{calls[tid][0]} hook error: {text}"  # as Claude Code words it
             done[tid] = 1
             result = {"type": "tool_result", "tool_use_id": tid, "content": "" if ok else text, "is_error": not ok}
             out = {**base, "type": "user", "message": {"role": "user", "content": [result]}}
-            name, args = calls[tid]
+            name, args = calls[tid][:2]
             if shell and name == "Bash":  # a failed command may have edited files too
-                files = _shell_edits(shell, str(args.get("command") or ""), used)
+                files, at = _shell_edits(shell, str(args.get("command") or ""), used)
+                rewritten.update((os.path.realpath(f["filePath"]), at) for f in files)
                 if files:
                     out["toolUseResult"] = {"bashEditDiff": {"files": files}}
+            if ok and patches and name == "Bash" and _opened_pr(str(args.get("command") or ""), text):
+                out.setdefault("toolUseResult", {})["gitOperation"] = {"pr": {"action": "created"}}
             path = p.get("filePath") or args.get("path") or args.get("file_path")  # the IDE's result has no filePath
             if ok and patches and name in ("Edit", "Write") and path:
                 cp = _checkpoint(p)
-                if cp.get("original") != cp.get("modified"):  # not a whole-file write with one copy for both
-                    cp = {**cp, "modified": following.get(tid) or cp.get("modified")}
+                alone = {**cp, "modified": following.get(tid) or cp.get("modified")}  # without the edits run with it
+                one_copy = cp.get("original") == cp.get("modified")  # a whole-file write can have one for both
                 out["toolUseResult"] = {
                     "filePath": path,
-                    "structuredPatch": [{"lines": _patch(session_dir, cp, args, roots)}],
+                    "structuredPatch": [{"lines": _patch(session_dir, cp if one_copy else alone, args, roots)}],
                 }
+                at = rewritten.get(os.path.realpath(os.path.join(cwd, path)))
+                known = name == "Write" or not one_copy
+                if tid in reviewed and known and (at is None or _before_edit(session_dir, cp, at, roots)):
+                    out["toolUseResult"]["userModified"] = _user_changed(session_dir, alone, args, roots, name == "Write")
             yield out
         elif kind == "turn_end" and p.get("stopReason") == "cancelled":
             stop = [{"type": "text", "text": "[Request interrupted by user]"}]
@@ -264,10 +348,10 @@ def _load_state(path, out, session_dir):
             for n, o in offsets.items():
                 if os.path.exists(os.path.join(session_dir, n)) and os.path.getsize(os.path.join(session_dir, n)) < o:
                     offsets[n] = 0
-            return offsets, dict(st["calls"]), dict(st["done"]), last
+            return offsets, dict(st["calls"]), dict(st["done"]), last, set(st.get("reviewed") or []), dict(st.get("rewritten") or {})
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    return {}, {}, {}, {}  # no state, or our own output was cut: rebuild from the start
+    return {}, {}, {}, {}, set(), {}  # no state, or our own output was cut: rebuild from the start
 
 
 def _new_lines(path, offset):
@@ -305,7 +389,7 @@ def main(argv):
                 time.sleep(0.1)
         else:
             return 0  # a parallel hook is converting; its output is current enough
-        offsets, calls, done, last = _load_state(out + ".state", out, session_dir)
+        offsets, calls, done, last, reviewed, rewritten = _load_state(out + ".state", out, session_dir)
         fresh = not offsets
         branch = _branch(cwd) if patches and cwd else ""  # coding activity tags the branch and its ticket
         shell = out[: -len(".full.jsonl")] + ".shell" if patches and out.endswith(".full.jsonl") else ""
@@ -315,7 +399,7 @@ def main(argv):
             lines, offsets[name] = _new_lines(os.path.join(session_dir, name), start)
             records = convert(lines, session_dir, cwd, os.path.basename(session_dir), patches, calls, done,
                               branch, sidechain=name != "messages.jsonl", after=last.get(name, "") if start == 0 else "",
-                              shell=shell, used=used, roots=roots)
+                              shell=shell, used=used, roots=roots, reviewed=reviewed, rewritten=rewritten)
             for raw in reversed(lines):  # newest timestamp read from this file, for a later rewrite
                 try:
                     last[name] = max(last.get(name, ""), str(json.loads(raw).get("timestamp") or ""))
@@ -331,6 +415,8 @@ def main(argv):
             "calls": dict(list(calls.items())[-MAX_CARRIED:]),
             "done": dict(list(done.items())[-MAX_CARRIED:]),
             "last": last,
+            "reviewed": [t for t in reviewed if t not in done],  # not logged yet
+            "rewritten": rewritten,
         }
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(out) or ".", prefix=".t.")
         with os.fdopen(fd, "w") as f:

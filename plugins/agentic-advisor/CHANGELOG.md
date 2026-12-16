@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.12.1] - 2026-12-16
+
+### Fixed
+
+- Kiro: PRs the agent opens with the GitHub CLI are now counted (`prs` was always 0).
+- Kiro IDE, Supervised mode: edits you reject in the review count as rejected, and edits you change while reviewing count as changed by you (both were always 0).
+- Kiro IDE: a file the agent creates and then appends to in one go counts its lines once.
+- Kiro IDE: an edit the advisor held back no longer counts as a proposed edit. Run `kiro/install.sh` again to update.
+
 ## [1.12.0] - 2026-12-15
 
 ### Added
