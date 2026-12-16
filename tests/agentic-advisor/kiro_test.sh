@@ -597,12 +597,13 @@ add_call r1 str_replace "$REPO/src/b.py"; add '{"type":"tool_result","toolCallId
 check "activity: a review read in an earlier run still marks its edits" reviewed_edits 0 1 0
 teardown
 
+proposed_first() { touch -t 202001010000 "$KIRO_HOME/sessions/9f8e7d6c5b4a3921/$SID/snapshots/b$1/src/app.py"; }  # its "before" copy is older than the shell command
 shell_setup   # the formatter runs after the edit, before the review
 run trigger PreToolUse "$(edit src/app.py)"
 printf 'y\nend\n' > "$REPO/src/app.py"
 sh_run "printf 'y;\nend\n' > src/app.py"
 add_review e1
-add_edit src/app.py $'x\nend\n' $'y;\nend\n' e1
+add_edit src/app.py $'x\nend\n' $'y;\nend\n' e1; proposed_first e1
 check "activity: a formatter's change to an edited file isn't the user's" reviewed_edits 1 0 0
 teardown
 
@@ -613,7 +614,7 @@ sh_run "printf 'y;\nend\n' > src/app.py"
 LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
 await_calls 1; sleep 0.5; rm -f "$T/curl"/*
 add_review e1
-add_edit src/app.py $'x\nend\n' $'y;\nend\n' e1
+add_edit src/app.py $'x\nend\n' $'y;\nend\n' e1; proposed_first e1
 check "activity: a formatter's change read in an earlier run still isn't the user's" reviewed_edits 1 0 0
 teardown
 
@@ -621,8 +622,15 @@ shell_setup   # a shell change in an earlier turn doesn't hide the user's change
 sh_run "printf 'x\nend\n' > src/app.py"
 add '{"type":"turn_end","stopReason":"end_turn"}'
 add_review e1
-add_edit src/app.py $'x\nend\n' $'y, by hand\nend\n' e1
+add_edit src/app.py $'x\nend\n' $'y, by hand\nend\n' e1; proposed_first e1
 check "activity: the user's change counts on a file a shell command changed in an earlier turn" reviewed_edits 1 0 1
+teardown
+
+shell_setup   # the shell command ran before the edit, so Kiro's "before" copy is newer
+sh_run "printf 'x\nend\n' > src/app.py"
+add_review e1
+add_edit src/app.py $'x\nend\n' $'y, by hand\nend\n' e1
+check "activity: the user's change counts on a file a shell command changed before the edit" reviewed_edits 1 0 1
 teardown
 
 review_setup   # the edit adds the final line break the file didn't have
@@ -637,11 +645,29 @@ add_whole() { # a whole-file write with one copy for before and after. $1 path, 
   sed -i.bak "/\"toolCallId\":\"$4\"/s/{\"modified\":\(\"[^\"]*\"\)}/{\"original\":\1,\"modified\":\1}/" "$SESSION"
 }
 review_setup
-add_review w1 w2
+add_review w1 w2 w3
 add_whole src/w1.py $'one\n' $'one\n' w1
 add_whole src/w2.py $'one\n' $'one, by hand\n' w2
-one_copy() { [ "$(grep -c '"original":' "$SESSION")" = 2 ] && reviewed_edits 2 0 1; }
+add_whole src/w3.py $'b\n' $'a\nb\n' w3   # a line kept from the old file
+one_copy() { [ "$(grep -c '"original":' "$SESSION")" = 3 ] && reviewed_edits 3 0 2; }
 check "activity: a whole-file write the user changed counts, even with one copy for before and after" one_copy
+teardown
+
+review_setup   # an append the user cut down to its own text
+add_review a1 a2
+add_edit src/a.py $'a\n' $'a\ny' a1; add_edit src/b.py $'a\n' 'y' a2
+sed -i.bak 's/"toolName":"str_replace"/"toolName":"fs_append"/; s/"oldStr":"x","newStr":"y"/"text":"y"/' "$SESSION"
+check "activity: an append must keep the file's old lines to count as unchanged" reviewed_edits 2 0 1
+teardown
+
+review_setup   # the write has one copy for before and after, the one the append ended on
+snaps="$(dirname "$SESSION")/snapshots"; mkdir -p "$snaps"/s2/src "$snaps"/s3/src
+printf '1\n2\n' > "$snaps/s2/src/app.py"; printf '1\n2\n3\n4\n' > "$snaps/s3/src/app.py"
+add_review i1 i2
+add "$(jq -cn --arg p "$REPO/src/app.py" '{type:"tool_call",toolCallId:"i1",toolName:"fs_write",args:{path:$p,text:"1\n2\n"}}')"
+add "$(jq -cn --arg p "$REPO/src/app.py" '{type:"tool_call",toolCallId:"i2",toolName:"fs_append",args:{path:$p,text:"3\n4\n"}}')"
+ide_edit i1 fs_write s3; ide_edit i2 fs_append s2
+check "activity: a reviewed whole-file write isn't the user's change because of the append after it" reviewed_edits 2 0 0
 teardown
 
 setup

@@ -67,8 +67,8 @@ def _input(name, args):
     return {"file_path": args.get("path") or args.get("file_path") or ""}
 
 
-def _snapshot(session_dir, uri, missing=None, roots=()):
-    """kiro-snapshot-v2://<session>:<id>/?originalPath=<path> -> that file's lines (`missing` if absent)."""
+def _snapshot_path(session_dir, uri, roots=()):
+    """kiro-snapshot-v2://<session>:<id>/?originalPath=<path> -> where Kiro keeps that copy."""
     if not uri:
         return None
     u = urlsplit(uri)
@@ -81,7 +81,14 @@ def _snapshot(session_dir, uri, missing=None, roots=()):
     rel = next((rel[len(r) + 1 :] for r in roots if rel.startswith(r + "/")), rel)
     if not snap or not rel or os.path.isabs(rel) or ".." in rel.split("/") or "/" in snap or snap == "..":
         return None
-    path = os.path.join(session_dir, "snapshots", snap, rel)
+    return os.path.join(session_dir, "snapshots", snap, rel)
+
+
+def _snapshot(session_dir, uri, missing=None, roots=()):
+    """That copy's lines (`missing` if absent)."""
+    path = _snapshot_path(session_dir, uri, roots)
+    if not path:
+        return None
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             return f.read().splitlines()
@@ -131,15 +138,15 @@ def _patch(session_dir, cp, args, roots=()):
 def _user_changed(session_dir, cp, args, roots=(), whole=False):
     """Whether the file differs from what the agent proposed. Kiro has no flag for it, but it copies a reviewed file
     when the user accepts it, with whatever they changed. Unknown counts as no. `whole`: it wrote the whole file."""
-    same = cp.get("original") == cp.get("modified")  # a whole-file write can have only the copy after it
-    if same and not whole:
+    after, new = _snapshot(session_dir, cp.get("modified"), None, roots), _new_text(args).replace("\r\n", "\n")
+    if after is None:
         return False
-    before = _snapshot(session_dir, cp["original"], [], roots) if cp.get("original") and not same else []  # []: a new file
-    after = _snapshot(session_dir, cp.get("modified"), None, roots)
-    if before is None or after is None:
+    if whole:
+        return after != new.splitlines()
+    before = _snapshot(session_dir, cp["original"], [], roots) if cp.get("original") else []  # []: a new file
+    if before is None:
         return False
     text, old = "".join(line + "\n" for line in before), args.get("oldStr")
-    new = _new_text(args).replace("\r\n", "\n")
     if old:
         old = str(old).replace("\r\n", "\n")
         count = -1 if args.get("replace_all") else 1
@@ -147,9 +154,19 @@ def _user_changed(session_dir, cp, args, roots=(), whole=False):
         proposed = [t.replace(old, new, count) for t in (text, text[:-1]) if old in t]
         if not proposed:
             return False
-    else:  # a whole file, or an append with or without a line break before it
-        proposed = [new, text + new, text[:-1] + new]
+    else:  # an append, with or without a line break before it
+        proposed = [text + new, text[:-1] + new]
     return after not in [p.splitlines() for p in proposed]
+
+
+def _before_edit(session_dir, cp, at, roots=()):
+    """Whether a shell command that ended at `at` ran before the edit: Kiro copies the file when the edit is proposed,
+    but logs the edit only after the review. Unknown counts as no."""
+    path = _snapshot_path(session_dir, cp.get("original"), roots)
+    try:
+        return bool(path) and cp["original"] != cp.get("modified") and os.stat(path).st_mtime_ns > at
+    except OSError:
+        return False
 
 
 def _opened_pr(command, output):
@@ -174,7 +191,7 @@ def command_hash(command):
 
 
 def _shell_edits(prefix, command, used):
-    """The line changes shell_edits.py counted for this command's earliest unread run, as a Claude diff.
+    """The line changes shell_edits.py counted for this command's earliest unread run, as a Claude diff, and its time.
     Its file is added to `used`, to delete once this run is saved."""
     for path in sorted(glob.glob(f"{glob.escape(prefix)}.*.{command_hash(command)}.json")):
         if path in used:
@@ -183,10 +200,11 @@ def _shell_edits(prefix, command, used):
         try:
             with open(path) as f:
                 files = json.load(f)
-            return [{"filePath": e["filePath"], "hunks": [{"lines": ["+"] * e["added"] + ["-"] * e["deleted"]}]} for e in files]
+            at = int(path[len(prefix) + 1 :].split(".")[0])
+            return [{"filePath": e["filePath"], "hunks": [{"lines": ["+"] * e["added"] + ["-"] * e["deleted"]}]} for e in files], at
         except (OSError, ValueError, KeyError, TypeError):
             continue
-    return []
+    return [], 0
 
 
 def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False, after="", shell="", used=None, roots=(), reviewed=None, rewritten=None):
@@ -196,10 +214,10 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
     `shell`: the path prefix of shell_edits.py's line counts; the ones read are added to `used`.
     `roots`: the workspace folders.
     `reviewed`: the edits the user reviewed at the end of a turn (the IDE's Supervised mode), updated in place.
-    `rewritten`: the files a shell command changed this turn, updated in place. Reviewed edits settle within their turn."""
+    `rewritten`: the files a shell command changed this turn -> when, updated in place. Reviewed edits settle within their turn."""
     used = [] if used is None else used
     reviewed = set() if reviewed is None else reviewed
-    rewritten = set() if rewritten is None else rewritten
+    rewritten = {} if rewritten is None else rewritten
     following = _next_originals(lines) if patches else {}
     for raw in lines:
         try:
@@ -259,8 +277,8 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
             out = {**base, "type": "user", "message": {"role": "user", "content": [result]}}
             name, args = calls[tid][:2]
             if shell and name == "Bash":  # a failed command may have edited files too
-                files = _shell_edits(shell, str(args.get("command") or ""), used)
-                rewritten.update(os.path.realpath(f["filePath"]) for f in files)
+                files, at = _shell_edits(shell, str(args.get("command") or ""), used)
+                rewritten.update((os.path.realpath(f["filePath"]), at) for f in files)
                 if files:
                     out["toolUseResult"] = {"bashEditDiff": {"files": files}}
             if ok and patches and name == "Bash" and _opened_pr(str(args.get("command") or ""), text):
@@ -268,14 +286,16 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
             path = p.get("filePath") or args.get("path") or args.get("file_path")  # the IDE's result has no filePath
             if ok and patches and name in ("Edit", "Write") and path:
                 cp = _checkpoint(p)
-                if cp.get("original") != cp.get("modified"):  # not a whole-file write with one copy for both
-                    cp = {**cp, "modified": following.get(tid) or cp.get("modified")}
+                alone = {**cp, "modified": following.get(tid) or cp.get("modified")}  # without the edits run with it
+                one_copy = cp.get("original") == cp.get("modified")  # a whole-file write can have one for both
                 out["toolUseResult"] = {
                     "filePath": path,
-                    "structuredPatch": [{"lines": _patch(session_dir, cp, args, roots)}],
+                    "structuredPatch": [{"lines": _patch(session_dir, cp if one_copy else alone, args, roots)}],
                 }
-                if tid in reviewed and os.path.realpath(os.path.join(cwd, path)) not in rewritten:
-                    out["toolUseResult"]["userModified"] = _user_changed(session_dir, cp, args, roots, name == "Write")
+                at = rewritten.get(os.path.realpath(os.path.join(cwd, path)))
+                known = name == "Write" or not one_copy
+                if tid in reviewed and known and (at is None or _before_edit(session_dir, cp, at, roots)):
+                    out["toolUseResult"]["userModified"] = _user_changed(session_dir, alone, args, roots, name == "Write")
             yield out
         elif kind == "turn_end" and p.get("stopReason") == "cancelled":
             stop = [{"type": "text", "text": "[Request interrupted by user]"}]
@@ -328,10 +348,10 @@ def _load_state(path, out, session_dir):
             for n, o in offsets.items():
                 if os.path.exists(os.path.join(session_dir, n)) and os.path.getsize(os.path.join(session_dir, n)) < o:
                     offsets[n] = 0
-            return offsets, dict(st["calls"]), dict(st["done"]), last, set(st.get("reviewed") or []), set(st.get("rewritten") or [])
+            return offsets, dict(st["calls"]), dict(st["done"]), last, set(st.get("reviewed") or []), dict(st.get("rewritten") or {})
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    return {}, {}, {}, {}, set(), set()  # no state, or our own output was cut: rebuild from the start
+    return {}, {}, {}, {}, set(), {}  # no state, or our own output was cut: rebuild from the start
 
 
 def _new_lines(path, offset):
@@ -396,7 +416,7 @@ def main(argv):
             "done": dict(list(done.items())[-MAX_CARRIED:]),
             "last": last,
             "reviewed": [t for t in reviewed if t not in done],  # not logged yet
-            "rewritten": list(rewritten),
+            "rewritten": rewritten,
         }
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(out) or ".", prefix=".t.")
         with os.fdopen(fd, "w") as f:
