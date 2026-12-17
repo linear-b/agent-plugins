@@ -1012,11 +1012,12 @@ add '{"type":"tool_result","toolCallId":"m1","success":false}'
 add '{"type":"tool_call","toolCallId":"m2","toolName":"tool_call","args":{"tool_id":"tool::acme-billing::list_items","arguments":{}}}'
 add '{"type":"tool_call","toolCallId":"m3","toolName":"mcp_github_list_items","args":{}}'
 add '{"type":"tool_call","toolCallId":"m4","toolName":"mcp_acme_billing_list_github_items","args":{}}'
+add '{"type":"tool_call","toolCallId":"m5","toolName":"mcp_mcp_atlassian_jira_search","args":{}}'
 run report Stop; sleep 1
 unset LINEARB_AGENTIC_ADVISOR_MODES
 mcp_reported() {
   events_of tool_usage | jq -e 'map({key: .tags.tool_name, value: "\(.tags.calls)/\(.tags.failures)"}) | from_entries
-    == {"Skill": "1/0", "mcp_github": "2/1", "mcp_other": "2/0", "other": "1/0"}' >/dev/null
+    == {"Skill": "1/0", "mcp_atlassian": "1/0", "mcp_github": "2/1", "mcp_other": "2/0", "other": "1/0"}' >/dev/null
 }
 check "activity: MCP calls count by product, and loading an MCP tool isn't a skill use" mcp_reported
 no_server_names() { ! cat "$T"/curl/call.* | grep -qi billing; }

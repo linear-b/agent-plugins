@@ -62,8 +62,8 @@ def _tool(payload, args):
     name, id_ = payload.get("toolName") or "", str(args.get("tool_id") or args.get("id") or "")
     if name == "tool_call" and id_.startswith("tool::") and id_.count("::") > 1:  # tool::<server>::<tool>
         return "mcp__" + id_[len("tool::") :].replace("::", "__")
-    if name.startswith("mcp_"):  # mcp_<server>_<tool>, so a server's name is cut at its first "_"
-        return "mcp__" + name[len("mcp_") :].replace("_", "__", 1)
+    if name.startswith("mcp_"):  # mcp_<server>_<tool>: the server is its first word, or the second in "mcp-atlassian"
+        return "mcp__" + name.removeprefix("mcp_").removeprefix("mcp_").replace("_", "__", 1)
     if name == "load_resource" and "::" in id_ and not id_.startswith("skill::"):
         return "tool_load"
     return name
