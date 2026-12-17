@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.12.2] - 2026-12-17
+
+### Fixed
+
+- Kiro: MCP calls are counted by product (`mcp_github`) or as `mcp_other`, as in Claude Code; they were all `other`. Loading an MCP tool no longer counts as a skill use.
+
 ## [1.12.1] - 2026-12-16
 
 ### Fixed

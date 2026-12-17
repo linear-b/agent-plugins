@@ -56,6 +56,19 @@ PR_EXISTS = re.compile(r"a pull request for branch .* already exists")
 NOT_OPENED = re.compile(r"\sgh\s+pr\s+(?:view|list)\b[^;&|\n]*\s(?:-q|--jq|-t|--template)\b|\s--dry-run\b")
 
 
+def _tool(payload, args):
+    """The tool a call is for. The CLI calls MCP tools through `tool_call` and the IDE by one name; both become
+    Claude's mcp__<server>__<tool>. `load_resource` loads skills, but also MCP tools before their first call."""
+    name, id_ = payload.get("toolName") or "", str(args.get("tool_id") or args.get("id") or "")
+    if name == "tool_call" and id_.startswith("tool::") and id_.count("::") > 1:  # tool::<server>::<tool>
+        return "mcp__" + id_[len("tool::") :].replace("::", "__")
+    if name.startswith("mcp_"):  # mcp_<server>_<tool>, so a server's name is cut at its first "_"
+        return "mcp__" + name[len("mcp_") :].replace("_", "__", 1)
+    if name == "load_resource" and "::" in id_ and not id_.startswith("skill::"):
+        return "tool_load"
+    return name
+
+
 def _input(name, args):
     if name == "Skill":
         rid = str(args.get("id") or "")
@@ -242,10 +255,11 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
             yield {**base, "type": "assistant", "message": {"role": "assistant", "content": [text]}}
         elif kind == "tool_call":
             # The reporting copy keeps every tool (coding activity counts them all); the hold needs only mapped ones.
-            tid, name = p.get("toolCallId"), TOOLS.get(p.get("toolName") or "") or (patches and p.get("toolName"))
+            args = p.get("args") if isinstance(p.get("args"), dict) else {}
+            tid, tool = p.get("toolCallId"), _tool(p, args)
+            name = TOOLS.get(tool) or (patches and tool)
             if not name or not tid or tid in calls:
                 continue
-            args = p.get("args") if isinstance(p.get("args"), dict) else {}
             calls[tid] = [name, args, p.get("status")]
             use = {"type": "tool_use", "id": tid, "name": name, "input": _input(name, args)}
             yield {**base, "type": "assistant", "message": {"role": "assistant", "content": [use]}}
