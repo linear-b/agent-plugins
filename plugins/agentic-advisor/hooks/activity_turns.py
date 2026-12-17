@@ -20,6 +20,10 @@ BUILT_IN = re.compile(r"[A-Za-z]{1,40}")  # a tool of Claude Code itself; MCP to
 NAME_JUNK = re.compile(r"[^\w.:@/-]+")
 # name, /name, plugin:name or folder/path:name. The model writes it, so a path or prompt text there is never sent.
 SKILL_NAME = re.compile(r"(?:/|[\w.-]+(?:/[\w.-]+)*:)?[\w.-]+(?::[\w.-]+)*")
+# Claude Code logs a typed skill or custom command this way; its own commands (/model) start with <command-name>.
+TYPED_SKILL = re.compile(
+    r"\s*<command-message>[^<]*</command-message>\s*<command-name>/(?!mcp__)([^<]+)</command-name>"
+)
 CALL_COUNTS = ("calls", "failures", "rejections", "blocked")
 MAX_GAP_S = 300  # a longer pause between records is idle time, not activity
 
@@ -110,6 +114,11 @@ def collect_turns(records, turn=0, carried=None):
             clocks[str(n)] = {"last_ms": t.last_ms, "worked": t.worked}
         if kind == "user":
             t.counts["interrupts"] += is_interrupt(r, content)
+            typed = not side and not r.get("isMeta") and TYPED_SKILL.match(text_of(content))
+            if typed:
+                tool = tool_name("Skill", typed[1])
+                t.tools[tool].update(calls=1, typed=1)
+                t.tool_ms.setdefault(tool, ms)
             for x in results:
                 called_in, tool = pending.pop(x.get("tool_use_id"), None) or (None, "")
                 if tool and x.get("is_error"):

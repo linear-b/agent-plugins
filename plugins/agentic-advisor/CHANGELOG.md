@@ -4,7 +4,7 @@
 
 ### Changed
 
-- Observability mode only: `agentic_advisor.tool_usage` carries the real names of MCP servers and skills, including your own. `tool_name` is `mcp_<server>`, where it was a well-known product or `mcp_other`. Each skill has its own event, with its name in the new `skill_name` tag.
+- Observability mode only: `agentic_advisor.tool_usage` carries the real names of MCP servers and skills, including your own. `tool_name` is `mcp_<server>`, where it was a well-known product or `mcp_other`. Each skill has its own event, with its name in the new `skill_name` tag. In Claude Code, skills you start by typing `/name` count too; the new `typed` tag says how many.
 
 ### Fixed
 

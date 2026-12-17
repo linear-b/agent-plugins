@@ -157,6 +157,7 @@ def build_turn_payloads(turns, folder, session_repo="", branch="", session_id=""
             tags = {
                 **{k: str(t.counts[k]) for k in ("prompts", "interrupts", "subagents")},
                 **{f"tool_{k}": str(calls[k]) for k in CALL_COUNTS},
+                "tool_calls": str(calls["calls"] - calls["typed"]),  # a skill the user typed isn't the agent's call
                 **_token_tags(sum_tokens(t.usage.values())),
                 "active_time_s": str(active),
                 "duration_s": str(round((t.last_ms - t.first_ms) / 1000)),
@@ -167,6 +168,7 @@ def build_turn_payloads(turns, folder, session_repo="", branch="", session_id=""
         for tool, c in sorted(t.tools.items()):
             name, _, skill = tool.partition(":") if tool.startswith("Skill:") else (tool, "", "")
             tags = {"tool_name": name, "skill_name": skill, **{k: str(c[k]) for k in CALL_COUNTS}}
+            tags["typed"] = str(c["typed"] or "")
             payloads.append(event(Metric.TOOL_USAGE, c["calls"], t.tool_ms.get(tool) or t.seen_ms, n, tags))
     return payloads
 

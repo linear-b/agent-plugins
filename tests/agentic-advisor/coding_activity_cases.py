@@ -822,6 +822,23 @@ def test_tools_mcp_servers_and_skills_are_named():
     assert {tool_name("Skill", s) for s in not_names} == {"Skill"}
 
 
+def test_a_skill_the_user_types_counts_but_not_as_a_call_of_the_agent():
+    def typed(name, first="message", **extra):
+        tags = [f"<command-message>{name}</command-message>", f"<command-name>/{name}</command-name>"]
+        text = "\n".join(tags if first == "message" else tags[::-1]) + "\n<command-args>my private text</command-args>"
+        return {"type": "user", "cwd": A, "message": {"content": text}, **extra}
+
+    records = [prompt("go"), typed("deploy"), tool_use("a", "Skill", skill="deploy"), typed("docs:notes")]
+    records += [typed("model", first="name"), typed("mcp__acme__ask"), typed("deploy", isMeta=True)]
+    turn, *sent = ca.build_turn_payloads(ca.collect_turns(records), A, A, git=fake_git)
+    assert [(e["tags"]["skill_name"], e["value"], e["tags"]["typed"]) for e in sent] == [
+        ("deploy", 2, "1"),
+        ("docs:notes", 1, "1"),
+    ]
+    assert turn["tags"]["tool_calls"] == "1" and turn["tags"]["prompts"] == "1"
+    assert "private" not in json.dumps(sent)
+
+
 def test_a_late_result_counts_for_the_turn_that_made_the_call():
     carried = {}
     ca.collect_turns([prompt("one"), tool_use("a", "Bash", command="x")], 0, carried)
