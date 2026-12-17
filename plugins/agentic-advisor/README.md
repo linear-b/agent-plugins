@@ -127,7 +127,7 @@ The same mode sends two events about each turn (a prompt and the work that follo
 | **`agentic_advisor.turn`** | active seconds | `turn`, `prompts`, `interrupts`, `subagents`, `compactions`, `context_tokens`, `active_time_s`, `duration_s` (with idle gaps), `tool_calls`, `tool_failures`, `tool_rejections` (by you), `tool_blocked` (by a hook or permission rule), and the token and model tags above |
 | **`agentic_advisor.tool_usage`** | calls of one tool in one turn | `turn`, `tool_name`, `skill_name`, `calls`, `failures`, `rejections`, `blocked` |
 
-Both also carry `session_id`, `tool` and the context tags. `tool_name` is a built-in tool's name, or `mcp_` and the MCP server's name (`mcp_github`). Skill calls have `tool_name` = `Skill` and the skill's name in `skill_name`. **These are the real names**, including those of your own skills and MCP servers.
+Both also carry `session_id`, `tool` and the context tags. `tool_name` is a built-in tool's name, or `mcp_` and the MCP server's name (`mcp_github`). Skill calls have `tool_name` = `Skill` and the skill's name in `skill_name`; in Claude Code, a skill you start by typing `/name` isn't counted. **These are the real names**, including those of your own skills and MCP servers.
 
 ## Requirements
 

@@ -18,6 +18,8 @@ from transcript import (
 
 BUILT_IN = re.compile(r"[A-Za-z]{1,40}")  # a tool of Claude Code itself; MCP tools are mcp__<server>__<tool>
 NAME_JUNK = re.compile(r"[^\w.:@/-]+")
+# name, /name, plugin:name or folder/path:name. The model writes it, so a path or prompt text there is never sent.
+SKILL_NAME = re.compile(r"(?:/|[\w.-]+(?:/[\w.-]+)*:)?[\w.-]+(?::[\w.-]+)*")
 CALL_COUNTS = ("calls", "failures", "rejections", "blocked")
 MAX_GAP_S = 300  # a longer pause between records is idle time, not activity
 
@@ -62,11 +64,11 @@ class Turn:
 
 def tool_name(name, skill=""):
     """Built-in tools by name, MCP tools as mcp_<server>, skills as Skill:<skill>."""
-    name, skill = str(name or ""), NAME_JUNK.sub("_", skill.lstrip("/"))[:100]
+    name, skill = str(name or ""), skill.strip()
     if name.startswith("mcp__"):
         return "mcp_" + (NAME_JUNK.sub("_", name.split("__")[1])[:100] or "other")
-    if name == "Skill" and skill:
-        return f"Skill:{skill}"
+    if name == "Skill" and len(skill) <= 100 and SKILL_NAME.fullmatch(skill):
+        return "Skill:" + skill.lstrip("/")
     return name if BUILT_IN.fullmatch(name) else "other"
 
 

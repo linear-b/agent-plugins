@@ -815,9 +815,11 @@ def test_tool_outcomes_are_told_apart():
 def test_tools_mcp_servers_and_skills_are_named():
     names = ["Bash", "mcp__claude_ai_LinearB__get_metrics", "mcp__acme-billing__run", "my tool", None, "mcp__"]
     assert [tool_name(n) for n in names] == ["Bash", "mcp_claude_ai_LinearB", "mcp_acme-billing", "other", "other", "mcp_other"]
-    skills = ["docs:release-notes", "/commit", "two words\n", "x" * 200, ""]
-    expected = ["Skill:docs:release-notes", "Skill:commit", "Skill:two_words_", "Skill:" + "x" * 100, "Skill"]
+    skills = ["docs:release-notes", "/commit", "deploy\n", "apps/web:deploy"]
+    expected = ["Skill:docs:release-notes", "Skill:commit", "Skill:deploy", "Skill:apps/web:deploy"]
     assert [tool_name("Skill", s) for s in skills] == expected
+    not_names = ["", "commit -m fix it", "me@acme.com", "/Users/me/x/SKILL.md", "docs/SKILL.md", "x" * 200]
+    assert {tool_name("Skill", s) for s in not_names} == {"Skill"}
 
 
 def test_a_late_result_counts_for_the_turn_that_made_the_call():
