@@ -1,10 +1,14 @@
 # Changelog
 
-## [1.12.2] - 2026-12-17
+## [1.13.0] - 2026-12-17
+
+### Changed
+
+- Observability mode only: `agentic_advisor.tool_usage` carries the real names of MCP servers and skills, including your own. `tool_name` is `mcp_<server>`, where it was a well-known product or `mcp_other`. Each skill has its own event, with its name in the new `skill_name` tag.
 
 ### Fixed
 
-- Kiro: MCP calls are counted by product (`mcp_github`) or as `mcp_other`, as in Claude Code; they were all `other`. Loading an MCP tool no longer counts as a skill use.
+- Kiro: MCP calls are counted by server; they were all `other`. Loading an MCP tool no longer counts as a skill use.
 
 ## [1.12.1] - 2026-12-16
 

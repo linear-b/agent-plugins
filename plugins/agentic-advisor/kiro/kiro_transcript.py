@@ -56,14 +56,28 @@ PR_EXISTS = re.compile(r"a pull request for branch .* already exists")
 NOT_OPENED = re.compile(r"\sgh\s+pr\s+(?:view|list)\b[^;&|\n]*\s(?:-q|--jq|-t|--template)\b|\s--dry-run\b")
 
 
-def _tool(payload, args):
+def _mcp_servers(lines):
+    """MCP call id -> its server's name, which Kiro logs with the result."""
+    out = {}
+    for raw in lines:
+        try:
+            p = json.loads(raw)["payload"]
+            if p.get("type") == "tool_result" and p["_meta"]["kiro"].get("serverName"):
+                out[p.get("toolCallId")] = p["_meta"]["kiro"]["serverName"]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return out
+
+
+def _tool(payload, args, servers):
     """The tool a call is for. The CLI calls MCP tools through `tool_call` and the IDE by one name; both become
     Claude's mcp__<server>__<tool>. `load_resource` loads skills, but also MCP tools before their first call."""
     name, id_ = payload.get("toolName") or "", str(args.get("tool_id") or args.get("id") or "")
     if name == "tool_call" and id_.startswith("tool::") and id_.count("::") > 1:  # tool::<server>::<tool>
         return "mcp__" + id_[len("tool::") :].replace("::", "__")
-    if name.startswith("mcp_"):  # mcp_<server>_<tool>: the server is its first word, or the second in "mcp-atlassian"
-        return "mcp__" + name.removeprefix("mcp_").removeprefix("mcp_").replace("_", "__", 1)
+    if name.startswith("mcp_"):  # mcp_<server>_<tool>: without a result, only the server's first word is certain
+        server = servers.get(payload.get("toolCallId")) or name[len("mcp_") :].split("_")[0]
+        return f"mcp__{server}__{name}"
     if name == "load_resource" and "::" in id_ and not id_.startswith("skill::"):
         return "tool_load"
     return name
@@ -232,6 +246,7 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
     reviewed = set() if reviewed is None else reviewed
     rewritten = {} if rewritten is None else rewritten
     following = _next_originals(lines) if patches else {}
+    servers = _mcp_servers(lines) if patches else {}
     for raw in lines:
         try:
             rec = json.loads(raw)
@@ -256,7 +271,7 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
         elif kind == "tool_call":
             # The reporting copy keeps every tool (coding activity counts them all); the hold needs only mapped ones.
             args = p.get("args") if isinstance(p.get("args"), dict) else {}
-            tid, tool = p.get("toolCallId"), _tool(p, args)
+            tid, tool = p.get("toolCallId"), _tool(p, args, servers)
             name = TOOLS.get(tool) or (patches and tool)
             if not name or not tid or tid in calls:
                 continue

@@ -812,13 +812,12 @@ def test_tool_outcomes_are_told_apart():
     assert ca.collect_turns(records)[1].tools["Edit"] == {"calls": 5, "failures": 2, "rejections": 1, "blocked": 2}
 
 
-def test_only_built_in_tools_and_public_products_are_named():
-    names = ["Bash", "mcp__claude_ai_LinearB__get_metrics", "mcp__acme-secret__run", "my tool", None, "mcp__"]
-    assert [tool_name(n) for n in names] == ["Bash", "mcp_linearb", "mcp_other", "other", "other", "mcp_other"]
-    servers = ["claude_ai_Atlassian", "jira-prod", "acme-slack-secret", "plugin_playwright_playwright", "linear"]
-    servers += ["b44d9ea8-0890-4ec4-ba19-308c5bd29db7"]
-    expected = ["atlassian", "jira", "slack", "playwright", "linear", "other"]
-    assert [tool_name(f"mcp__{s}__run") for s in servers] == [f"mcp_{e}" for e in expected]
+def test_tools_mcp_servers_and_skills_are_named():
+    names = ["Bash", "mcp__claude_ai_LinearB__get_metrics", "mcp__acme-billing__run", "my tool", None, "mcp__"]
+    assert [tool_name(n) for n in names] == ["Bash", "mcp_claude_ai_LinearB", "mcp_acme-billing", "other", "other", "mcp_other"]
+    skills = ["docs:release-notes", "/commit", "two words\n", "x" * 200, ""]
+    expected = ["Skill:docs:release-notes", "Skill:commit", "Skill:two_words_", "Skill:" + "x" * 100, "Skill"]
+    assert [tool_name("Skill", s) for s in skills] == expected
 
 
 def test_a_late_result_counts_for_the_turn_that_made_the_call():

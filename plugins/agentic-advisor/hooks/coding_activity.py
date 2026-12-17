@@ -1,6 +1,6 @@
 """Coding observability (opt-in): on Stop and SessionEnd, reports what the agent did since the last report. One
 agentic_advisor.coding_activity event per repo, one agentic_advisor.turn event per turn and one agentic_advisor.tool_usage
-event per tool per turn. Counts and tool names only, never code or prompts.
+event per tool per turn. Counts and the names of tools, skills and MCP servers only, never code or prompts.
 
 Off unless LINEARB_AGENTIC_ADVISOR_MODES lists "observability" (or "all").
 """
@@ -165,7 +165,8 @@ def build_turn_payloads(turns, folder, session_repo="", branch="", session_id=""
                 tags.update(compactions=str(t.counts["compactions"]), context_tokens=str(t.context_tokens))
             payloads.append(event(Metric.TURN, active, t.part_ms or t.seen_ms, n, tags))
         for tool, c in sorted(t.tools.items()):
-            tags = {"tool_name": tool, **{k: str(c[k]) for k in CALL_COUNTS}}
+            name, _, skill = tool.partition(":") if tool.startswith("Skill:") else (tool, "", "")
+            tags = {"tool_name": name, "skill_name": skill, **{k: str(c[k]) for k in CALL_COUNTS}}
             payloads.append(event(Metric.TOOL_USAGE, c["calls"], t.tool_ms.get(tool) or t.seen_ms, n, tags))
     return payloads
 
@@ -174,7 +175,7 @@ def _label(payload):
     """What the debug log calls this event."""
     tags, value = payload["tags"], payload["value"]
     if payload["metric_name"] == Metric.TOOL_USAGE:
-        return f"tool usage ({tags['tool_name']} x{value}, turn {tags['turn']})"
+        return f"tool usage ({tags.get('skill_name') or tags['tool_name']} x{value}, turn {tags['turn']})"
     if payload["metric_name"] == Metric.TURN:
         return f"turn {tags['turn']} ({value}s)"
     return f"activity ({tags['repo']}, +{value} lines)"
