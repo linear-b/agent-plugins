@@ -603,7 +603,7 @@ def test_turn_and_tool_events_are_sent_once_and_only_when_turned_on(box):
             "message": {"content": content},
         }
 
-    call = {"type": "tool_use", "id": "a", "name": "mcp__acme-secret__run", "input": {"q": "private"}}
+    call = {"type": "tool_use", "id": "a", "name": "mcp__acme-billing__run", "input": {"q": "private"}}
     records = [record("user", 0, "my private prompt"), record("assistant", 4, [call])]
     box["transcript"].write_text("".join(json.dumps(r) + "\n" for r in records))
     run(box, hook="coding_activity")
@@ -611,8 +611,8 @@ def test_turn_and_tool_events_are_sent_once_and_only_when_turned_on(box):
     sent = {e["metric_name"]: e for e in calls(box, 3)}
     assert len(calls(box, 0)) == 3  # coding_activity too: the prompt counts as session activity
     assert sent["agentic_advisor.turn"]["value"] == 4 and sent["agentic_advisor.turn"]["tags"]["repo"] == "widgets"
-    assert sent["agentic_advisor.tool_usage"]["tags"]["tool_name"] == "mcp_other"
-    assert "private" not in json.dumps(sent) and "secret" not in json.dumps(sent)
+    assert sent["agentic_advisor.tool_usage"]["tags"]["tool_name"] == "mcp_acme-billing"
+    assert "private" not in json.dumps(sent)
 
 
 if __name__ == "__main__":

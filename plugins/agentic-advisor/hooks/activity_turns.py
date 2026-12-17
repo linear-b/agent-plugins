@@ -13,16 +13,17 @@ from transcript import (
     message,
     never_ran,
     text_of,
+    tool_input,
 )
 
 BUILT_IN = re.compile(r"[A-Za-z]{1,40}")  # a tool of Claude Code itself; MCP tools are mcp__<server>__<tool>
-# Public products an MCP server may be named after. Only these fixed words are ever sent, never the server's name.
-# The first match wins, so linearb comes before linear.
-KNOWN_MCP = (
-    "linearb atlassian github gitlab bitbucket slack datadog sentry grafana pagerduty figma notion linear asana "
-    "playwright chrome postgres clickhouse snowflake bigquery mongodb supabase aws cloudflare vercel stripe "
-    "hubspot salesforce zendesk intercom google gmail context7 jira confluence"
-).split()
+NAME_JUNK = re.compile(r"[^\w.:@/-]+")
+# name, /name, plugin:name or folder/path:name. The model writes it, so a path or prompt text there is never sent.
+SKILL_NAME = re.compile(r"(?:/|[\w.-]+(?:/[\w.-]+)*:)?[\w.-]+(?::[\w.-]+)*")
+# Claude Code logs a typed skill or custom command this way; its own commands (/model) start with <command-name>.
+TYPED_SKILL = re.compile(
+    r"\s*<command-message>[^<]*</command-message>\s*<command-name>/(?!mcp__)([^<]+)</command-name>"
+)
 CALL_COUNTS = ("calls", "failures", "rejections", "blocked")
 MAX_GAP_S = 300  # a longer pause between records is idle time, not activity
 
@@ -65,12 +66,13 @@ class Turn:
             self.part_ms, self.worked = ms, clock["worked"]
 
 
-def tool_name(name):
-    """Built-in tools by name, MCP tools by product. Other server names can reveal internal projects: `mcp_other`."""
-    name = str(name or "")
+def tool_name(name, skill=""):
+    """Built-in tools by name, MCP tools as mcp_<server>, skills as Skill:<skill>."""
+    name, skill = str(name or ""), skill.strip()
     if name.startswith("mcp__"):
-        server = name.split("__")[1].lower()
-        return "mcp_" + next((product for product in KNOWN_MCP if product in server), "other")
+        return "mcp_" + (NAME_JUNK.sub("_", name.split("__")[1])[:100] or "other")
+    if name == "Skill" and len(skill) <= 100 and SKILL_NAME.fullmatch(skill):
+        return "Skill:" + skill.lstrip("/")
     return name if BUILT_IN.fullmatch(name) else "other"
 
 
@@ -112,6 +114,11 @@ def collect_turns(records, turn=0, carried=None):
             clocks[str(n)] = {"last_ms": t.last_ms, "worked": t.worked}
         if kind == "user":
             t.counts["interrupts"] += is_interrupt(r, content)
+            typed = not side and not r.get("isMeta") and TYPED_SKILL.match(text_of(content))
+            if typed:
+                tool = tool_name("Skill", typed[1])
+                t.tools[tool].update(calls=1, typed=1)
+                t.tool_ms.setdefault(tool, ms)
             for x in results:
                 called_in, tool = pending.pop(x.get("tool_use_id"), None) or (None, "")
                 if tool and x.get("is_error"):
@@ -128,7 +135,7 @@ def collect_turns(records, turn=0, carried=None):
             if not side:
                 t.context_tokens = max(t.context_tokens, sum(counts.values()) - counts.get("output_tokens", 0))
         for x in blocks(content, "tool_use"):
-            tool = tool_name(x.get("name"))
+            tool = tool_name(x.get("name"), tool_input(x, "skill"))
             t.tools[tool]["calls"] += 1
             t.tool_ms.setdefault(tool, ms)
             t.counts["subagents"] += x.get("name") in SUBAGENT_TOOLS

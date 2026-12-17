@@ -812,13 +812,31 @@ def test_tool_outcomes_are_told_apart():
     assert ca.collect_turns(records)[1].tools["Edit"] == {"calls": 5, "failures": 2, "rejections": 1, "blocked": 2}
 
 
-def test_only_built_in_tools_and_public_products_are_named():
-    names = ["Bash", "mcp__claude_ai_LinearB__get_metrics", "mcp__acme-secret__run", "my tool", None, "mcp__"]
-    assert [tool_name(n) for n in names] == ["Bash", "mcp_linearb", "mcp_other", "other", "other", "mcp_other"]
-    servers = ["claude_ai_Atlassian", "jira-prod", "acme-slack-secret", "plugin_playwright_playwright", "linear"]
-    servers += ["b44d9ea8-0890-4ec4-ba19-308c5bd29db7"]
-    expected = ["atlassian", "jira", "slack", "playwright", "linear", "other"]
-    assert [tool_name(f"mcp__{s}__run") for s in servers] == [f"mcp_{e}" for e in expected]
+def test_tools_mcp_servers_and_skills_are_named():
+    names = ["Bash", "mcp__claude_ai_LinearB__get_metrics", "mcp__acme-billing__run", "my tool", None, "mcp__"]
+    assert [tool_name(n) for n in names] == ["Bash", "mcp_claude_ai_LinearB", "mcp_acme-billing", "other", "other", "mcp_other"]
+    skills = ["docs:release-notes", "/commit", "deploy\n", "apps/web:deploy"]
+    expected = ["Skill:docs:release-notes", "Skill:commit", "Skill:deploy", "Skill:apps/web:deploy"]
+    assert [tool_name("Skill", s) for s in skills] == expected
+    not_names = ["", "commit -m fix it", "me@acme.com", "/Users/me/x/SKILL.md", "docs/SKILL.md", "x" * 200]
+    assert {tool_name("Skill", s) for s in not_names} == {"Skill"}
+
+
+def test_a_skill_the_user_types_counts_but_not_as_a_call_of_the_agent():
+    def typed(name, first="message", **extra):
+        tags = [f"<command-message>{name}</command-message>", f"<command-name>/{name}</command-name>"]
+        text = "\n".join(tags if first == "message" else tags[::-1]) + "\n<command-args>my private text</command-args>"
+        return {"type": "user", "cwd": A, "message": {"content": text}, **extra}
+
+    records = [prompt("go"), typed("deploy"), tool_use("a", "Skill", skill="deploy"), typed("docs:notes")]
+    records += [typed("model", first="name"), typed("mcp__acme__ask"), typed("deploy", isMeta=True)]
+    turn, *sent = ca.build_turn_payloads(ca.collect_turns(records), A, A, git=fake_git)
+    assert [(e["tags"]["skill_name"], e["value"], e["tags"]["typed"]) for e in sent] == [
+        ("deploy", 2, "1"),
+        ("docs:notes", 1, "1"),
+    ]
+    assert turn["tags"]["tool_calls"] == "1" and turn["tags"]["prompts"] == "1"
+    assert "private" not in json.dumps(sent)
 
 
 def test_a_late_result_counts_for_the_turn_that_made_the_call():
