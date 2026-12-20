@@ -129,6 +129,7 @@ See the [plugin README](plugins/agentic-advisor) for triggers, the full grading 
 The plugin reports each effort decision to **your own LinearB org**, the one your token belongs to, as the custom metric `agentic_advisor.effort_decision`. That lets you see adoption and grades per developer and repo inside LinearB. Nothing is sent anywhere else.
 
 - **What's sent:** the grade and its one-line evidence, repo, branch, session title, contributor email and token counts. The [full field list](plugins/agentic-advisor#usage-telemetry-on-by-default) is in the plugin README.
+- **With [coding observability](plugins/agentic-advisor#coding-observability-opt-in-off-by-default) on (off by default):** also activity counts, and the names of the tools, skills and MCP servers used, including your own.
 - **What's never sent:** source code, file contents or the full text of your prompts.
 - **Turn it off** with `export LINEARB_TELEMETRY=0`. We don't recommend it: your usage then won't appear in your LinearB dashboards.
 - **Token handling:** the API token is passed to `curl` on stdin, never as a command-line argument, and is never printed or logged.

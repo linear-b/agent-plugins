@@ -999,6 +999,29 @@ turns_reported() {
 check "activity: each turn and its tools are sent, without the counts Kiro doesn't log" turns_reported
 teardown
 
+# MCP calls as the CLI logs them (a `tool_call` wrapper) and as the IDE does; the CLI also loads each tool first.
+setup
+git -C "$REPO" -c user.name=dev commit -q --allow-empty -m init
+jq -n --arg r "$REPO" '{workspacePaths: [$r]}' > "$(dirname "$SESSION")/session.json"
+export LINEARB_AGENTIC_ADVISOR_MODES=observability
+add '{"type":"user","content":"list the open items"}'
+add '{"type":"tool_call","toolCallId":"l1","toolName":"load_resource","args":{"id":"tool::github::list_items"}}'
+add '{"type":"tool_call","toolCallId":"l2","toolName":"load_resource","args":{"id":"skill::release-notes"}}'
+add '{"type":"tool_call","toolCallId":"m1","toolName":"tool_call","args":{"tool_id":"tool::github::list_items","arguments":{}}}'
+add '{"type":"tool_result","toolCallId":"m1","success":false}'
+add '{"type":"tool_call","toolCallId":"m2","toolName":"tool_call","args":{"tool_id":"tool::acme-billing::list_items","arguments":{}}}'
+add '{"type":"tool_call","toolCallId":"m3","toolName":"mcp_github_list_items","args":{}}'
+add '{"type":"tool_call","toolCallId":"m4","toolName":"mcp_acme_billing_list_github_items","args":{}}'
+add '{"type":"tool_result","toolCallId":"m4","success":true,"_meta":{"kiro":{"serverName":"acme-billing"}}}'
+run report Stop; sleep 1
+unset LINEARB_AGENTIC_ADVISOR_MODES
+mcp_reported() {
+  events_of tool_usage | jq -e 'map({key: (.tags.skill_name // .tags.tool_name), value: "\(.tags.calls)/\(.tags.failures)"}) | from_entries
+    == {"release-notes": "1/0", "mcp_github": "2/1", "mcp_acme-billing": "2/0", "other": "1/0"}' >/dev/null
+}
+check "activity: MCP servers and skills count by name, and loading an MCP tool isn't a skill use" mcp_reported
+teardown
+
 setup; grading_curl
 git -C "$REPO" -c user.name=dev commit -q --allow-empty -m init
 run trigger UserPromptSubmit ',"prompt":"fix ABC-123 in the parser"'
