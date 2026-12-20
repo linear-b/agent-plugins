@@ -33,7 +33,7 @@ def by_metric(found):
 
 def test_coding_activity_becomes_the_readers_totals_and_zeros_are_left_out():
     p = payload("coding_activity", 5, ai_lines_added="5", ai_lines_deleted="2", edits_applied="1", edits_rejected="0",
-                commits="1", prs="0", committed_lines_added="9", turns="3", file_types="py:2,md:1")
+                commits="1", prs="0", committed_lines_added="9", turns="3", files_touched="5", file_types="py:2,md:1")
     assert by_metric(otlp.points([p])) == {
         ("coding_activity.ai_lines_added", "{}"): 5,
         ("coding_activity.ai_lines_deleted", "{}"): 2,
@@ -41,6 +41,7 @@ def test_coding_activity_becomes_the_readers_totals_and_zeros_are_left_out():
         ("coding_activity.commits", "{}"): 1,
         ("coding_activity.files_touched", '{"file.extension": "py"}'): 2,
         ("coding_activity.files_touched", '{"file.extension": "md"}'): 1,
+        ("coding_activity.files_touched", '{"file.extension": "other"}'): 2,
     }
 
 
@@ -153,10 +154,28 @@ def test_a_file_kiro_rewrote_shorter_never_counts_a_turn_twice(tmp_path):
     assert [n for n, _ in otlp.new_credits(str(source), state)] == [0.75]
 
 
+def test_a_file_rewritten_then_grown_past_the_old_offset_loses_no_credits(tmp_path):
+    source, state = tmp_path / "messages.jsonl", {}
+    source.write_text('{"id":"x","payload":{"type":"user","content":"' + "x" * 500 + '"}}\n' + summary("s1", 0.5))
+    otlp.new_credits(str(source), state)
+    source.write_text(summary("s1", 0.5) + summary("s2", 0.25) + summary("s3", 0.125) + summary("s4", 0.0625))
+    assert [n for n, _ in otlp.new_credits(str(source), state)] == [0.25, 0.125, 0.0625]
+
+
 def test_an_earlier_days_credits_are_not_sent(tmp_path):
     source = tmp_path / "messages.jsonl"
     source.write_text(summary("old", 3.0, at="2020-01-01T10:00:00.000Z") + summary("new", 0.5))
     assert [n for n, _ in otlp.new_credits(str(source), {})] == [0.5]
+
+
+def test_a_turn_that_ends_before_utc_midnight_is_still_counted_after_it(tmp_path):
+    source, state = tmp_path / "messages.jsonl", {}
+    source.write_text("")
+    otlp.new_credits(str(source), state)  # the session's first report, yesterday
+    state["since_ms"] -= 86_400_000
+    late = time.strftime("%Y-%m-%dT23:59:58.000Z", time.gmtime(state["since_ms"] / 1000))
+    source.write_text(summary("s1", 0.5, at=late))
+    assert [n for n, _ in otlp.new_credits(str(source), state)] == [0.5]
 
 
 def test_no_session_file_means_no_credits():

@@ -25,7 +25,8 @@ PREFIX = "linearb_agentic_advisor."
 BUDGET_S = 6  # every send of one report together; Kiro gives the report hook 30s
 MAX_SENDS = 4  # requests per report: the oldest saved ones first, this report's last
 MAX_SAVED = 50
-MAX_SEEN = 500  # credit records remembered, so a file Kiro rewrote shorter never counts one twice
+MAX_SEEN = 500  # credit records remembered, so a file Kiro rewrote never counts one twice
+TAIL = 64  # bytes before the read offset that must be unchanged, or the file was rewritten
 DELTA = 1  # AGGREGATION_TEMPORALITY_DELTA: each point is what happened since the last report
 # Custom-metric tags of a coding_activity event that become an OTel metric of the same name.
 ACTIVITY = (
@@ -99,9 +100,13 @@ def points(payloads):
         if name == "agentic_advisor.coding_activity":
             for tag in ACTIVITY:
                 add(f"coding_activity.{tag}", _int(tags.get(tag)))
+            listed = 0
             for part in str(tags.get("file_types") or "").split(","):
                 ext, _, n = part.rpartition(":")
                 add("coding_activity.files_touched", _int(n), **{"file.extension": ext})
+                listed += max(_int(n), 0)
+            rest = _int(tags.get("files_touched")) - listed  # file_types lists the top 10 extensions only
+            add("coding_activity.files_touched", rest, **{"file.extension": "other"})
         elif name == "agentic_advisor.turn":
             add("turn.count", _int(tags.get("prompts")))
             add("turn.active_seconds", _int(value))
@@ -119,19 +124,23 @@ def points(payloads):
 
 def new_credits(source, state):
     """Kiro's usage_summary records added since the last report -> [(credits, ms)]. Updates state in place.
-    Only today's (UTC) count: a session that predates this sender, or resumes on a later day, sends no older ones."""
+    Only those from the UTC day of the session's first report on: one that predates this sender sends no older ones."""
     offset, seen = _int(state.get("offset")), list(state.get("seen") or [])
+    since = state.setdefault("since_ms", calendar.timegm(time.gmtime()[:3] + (0, 0, 0, 0, 0, 0)) * 1000)
     try:
-        if os.path.getsize(source) < offset:
-            offset = 0  # Kiro rewrote the file shorter: seen keeps what was already counted
         with open(source, "rb") as f:
+            f.seek(max(0, offset - TAIL))
+            if f.read(min(offset, TAIL)).hex() != state.get("tail", ""):
+                offset = 0  # Kiro rewrote the file, even if it grew back: seen keeps what was already counted
             f.seek(offset)
             data = f.read()
+            end = data.rfind(b"\n") + 1  # Kiro may be mid-write on the last line
+            state["offset"] = offset + end
+            f.seek(max(0, state["offset"] - TAIL))
+            state["tail"] = f.read(min(state["offset"], TAIL)).hex()
     except OSError:
         return []
-    end = data.rfind(b"\n") + 1  # Kiro may be mid-write on the last line
-    state["offset"] = offset + end
-    today, found = time.strftime("%Y-%m-%d", time.gmtime()), []
+    found = []
     for line in data[:end].split(b"\n"):
         if b"usage_summary" not in line:
             continue
@@ -141,7 +150,7 @@ def new_credits(source, state):
             continue
         payload, stamp = as_dict(record.get("payload")), str(record.get("timestamp") or "")
         rid = str(record.get("id") or stamp)
-        if payload.get("type") != "usage_summary" or rid in seen or not stamp.startswith(today):
+        if payload.get("type") != "usage_summary" or rid in seen or _ms(stamp) < since:
             continue
         seen.append(rid)
         credits = sum(

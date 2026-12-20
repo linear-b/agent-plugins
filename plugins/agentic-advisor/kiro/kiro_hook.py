@@ -5,6 +5,7 @@ Kiro's tools to Claude's and turns the hook's answer into Kiro's. Usage: kiro_ho
 What it prints is added to the context, or with exit code BLOCK is the reason the call is held (see kiro-hook.sh).
 """
 
+import fcntl
 import glob
 import json
 import os
@@ -26,6 +27,7 @@ import signals  # noqa: E402
 from hooklib import TICKET, HookEvent, as_dict, git  # noqa: E402
 
 BLOCK = 3  # not 2, which Python itself uses when it can't start a script
+LOCK_TRIES = 150  # x 0.1s waiting for this session's other report to send
 KEEP_S = 8 * 24 * 3600  # rebuilt copies left behind by a session that never ended
 
 
@@ -71,7 +73,10 @@ class Session:
             if os.path.isdir(path) and not os.path.islink(path):
                 shutil.rmtree(path, ignore_errors=True)
             else:
-                os.unlink(path)
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass  # an overlapping report of this session removed it first
 
 
 class Adapter:
@@ -152,21 +157,45 @@ class Adapter:
         self.env["AGENTIC_ADVISOR_ACCOUNT_EMAIL"] = self.account_email()
         self.env["AGENTIC_ADVISOR_GRADES"] = self.session.file(".grades")
         self.env["AGENTIC_ADVISOR_POST_WAIT"] = "1"  # Kiro kills what a hook leaves running once it exits
-        sent = self.session.file(".otlp.jsonl") if otlp.wanted(key, self.env["LINEARB_AGENTIC_ADVISOR_MODES"]) else ""
-        if sent and self.session.copy:  # the hooks keep their events here for the OTLP request
+        sent, lock = "", None
+        self.env.pop("AGENTIC_ADVISOR_OTLP_EVENTS", None)
+        if self.session.copy and otlp.wanted(key, self.env["LINEARB_AGENTIC_ADVISOR_MODES"]):
+            lock = self.otlp_lock()  # Stop and SessionEnd can overlap: one report at a time keeps and reads the events
+            sent = self.session.file(".otlp.jsonl") if lock else ""
+        if sent:  # the hooks keep their events here for the OTLP request
             self.session.write(".otlp.jsonl", "")
             self.env["AGENTIC_ADVISOR_OTLP_EVENTS"] = sent
-        self.hook("report")
-        self.hook("coding_activity")
-        if self.env.get("AGENTIC_ADVISOR_OTLP_EVENTS"):
-            try:
+        try:
+            self.hook("report")
+            self.hook("coding_activity")
+            if sent:
                 self.send_otlp(key, sent)
-            except Exception as e:  # the session's cleanup below must still run
-                hooklib.log(f"otlp: error: {type(e).__name__}, nothing sent")
+        except Exception as e:  # the session's cleanup below must still run
+            hooklib.log(f"otlp: error: {type(e).__name__}, nothing sent")
+        finally:
+            if lock:
+                lock.close()
         # The rebuilt copies hold prompts and code: drop them when the session ends, and any left behind after a week.
         if self.event == HookEvent.SESSION_END and self.session.id:
             self.session.remove(".*")
         self.remove_old()
+
+    def otlp_lock(self):
+        path = self.session.file(".otlp.lock")
+        try:
+            lock = open(path, "a") if path else None
+        except OSError:
+            return None
+        for _ in range(LOCK_TRIES) if lock else []:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return lock
+            except OSError:
+                time.sleep(0.1)
+        if lock:
+            lock.close()
+            hooklib.log("otlp: skip: another report of this session is still sending")
+        return None
 
     def send_otlp(self, key, sent):
         """The same events, and Kiro's credits, to LinearB's OTel collector. Requests wait in a folder all sessions
