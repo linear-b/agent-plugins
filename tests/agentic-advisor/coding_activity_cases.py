@@ -744,6 +744,20 @@ def test_the_turn_continues_across_reports_and_from_a_state_without_it(tmp_path)
     assert ca._collect_window(str(transcript), str(state))[1]["turn"] == 3
 
 
+def test_a_transcript_rebuilt_with_other_bytes_still_counts_the_next_prompt(tmp_path):
+    # Kiro's copy is rebuilt when a session resumes, and needn't match the old bytes up to the saved offset.
+    transcript, state = tmp_path / "t.jsonl", tmp_path / "s.activity"
+    one = prompt("one", timestamp="2026-12-20T10:00:00.000Z")
+    transcript.write_text(json.dumps(one) + "\n" + json.dumps({"type": "system", "pad": "x" * 200}) + "\n")
+    assert ca._collect_window(str(transcript), str(state))[1]["turn"] == 1
+    two = prompt("two", timestamp="2026-12-20T10:05:00.000Z")
+    transcript.write_text(json.dumps(one) + "\n" + json.dumps(two) + "\n")
+
+    _, context, turns = ca._collect_window(str(transcript), str(state))
+
+    assert context["turn"] == 2 and turns[2].counts["prompts"] == 1 and 1 not in turns
+
+
 def test_epoch_ms_keeps_milliseconds_and_survives_bad_values():
     assert epoch_ms("2026-12-07T10:00:00.250Z") == 1796637600250
     assert epoch_ms("2026-12-07T10:00:00Z") == 1796637600000

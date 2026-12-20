@@ -1054,5 +1054,93 @@ upgraded() {
 check "install: an update replaces the bash hooks and keeps the git-facts.sh command" upgraded
 teardown
 
+# Coding telemetry with an Agentic Advisor key: the same events also go to LinearB's OTel collector, with Kiro's credits.
+otlp_curl() {
+mkdir -p "$T/otlp"
+cat > "$T/bin/curl" <<STUB
+#!/usr/bin/env bash
+headers="\$(cat)"
+otlp=""; for a in "\$@"; do case "\$a" in */v1/metrics) otlp=1 ;; esac; done
+for a in "\$@"; do case "\$a" in
+  @-) ;;
+  @*) if [ -n "\$otlp" ]; then
+        n="\$(ls "$T/otlp" | wc -l | tr -d ' ')"; cp "\${a#@}" "$T/otlp/\$(printf %02d "\$n")"; printf '%s\n' "\$headers" >> "$T/otlp-headers"
+      else tmp="\$(mktemp "$T/payload.XXXXXX")"; cat "\${a#@}" > "\$tmp"; mv "\$tmp" "$T/curl/call.\${tmp##*.}"; fi ;;
+esac; done
+[ -n "\$otlp" ] || exit 0
+code="\$(cat "$T/otlp-code" 2>/dev/null || echo 202)"
+[ "\$code" = down ] && exit 7
+printf '%s' "\$code"
+STUB
+}
+OTLP_KEY="lb_agentic_0123456789abcdef"
+nfiles() { local f n=0; for f in "$1"/*; do [ -e "$f" ] && n=$((n+1)); done; echo "$n"; }
+otlp_turn() { # $1 credits
+  add '{"type":"user","content":"fix the parser in src/app.py"}'
+  add '{"type":"tool_call","toolCallId":"m'"$N"'","toolName":"tool_call","args":{"tool_id":"tool::github::list_items","arguments":{}}}'
+  add "$(jq -cn --argjson c "$1" '{type:"usage_summary",promptTurnSummaries:[{unit:"credit",unitPlural:"credits",usage:$c}],status:"success"}')"
+}
+otlp_setup() {
+  setup; otlp_curl
+  export LINEARB_API_TOKEN="$OTLP_KEY" LINEARB_AGENTIC_ADVISOR_MODES=observability LINEARB_OTLP_URL="http://127.0.0.1:9"
+  OD="$XDG_CACHE_HOME/agentic-advisor/kiro/otlp"
+  git -C "$REPO" -c user.name=dev commit -q --allow-empty -m init
+  jq -n --arg r "$REPO" '{workspacePaths: [$r]}' > "$(dirname "$SESSION")/session.json"
+  AT="$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"   # credits count on their own UTC day only
+}
+otlp_metrics() { # the totals of the OTLP requests given (default: every one sent), as {metric: {label: sum}}
+  local files=("$@"); [ $# -gt 0 ] || files=("$T"/otlp/*)
+  cat "${files[@]}" | jq -s '[.[].resourceMetrics[].scopeMetrics[].metrics[] | .name as $n | .sum.dataPoints[]
+    | {n: $n, l: ((.attributes | map({key, value: .value.stringValue}) | from_entries | .["mcp.server"] // .["skill.name"] // .grade // .["tool.name"] // .["file.extension"]) // "-"),
+       v: .asDouble}] | group_by(.n) | map({key: .[0].n, value: (group_by(.l) | map({key: .[0].l, value: (map(.v) | add)}) | from_entries)}) | from_entries'
+}
+
+otlp_setup
+add_skill; add_say "$LOW"; otlp_turn 0.5
+add_edit src/app.py $'a\nb\nc\n' $'a\nB\nc\nd\n'
+run report Stop
+otlp_sent() {
+  local m; m="$(otlp_metrics)"
+  if ! { [ "$(nfiles "$T/otlp")" = 1 ] && [ "$(events_of coding_activity | jq length)" = 1 ] \
+    && jq -e '.["linearb_agentic_advisor.credits"]["-"] == 0.5 and .["linearb_agentic_advisor.mcp.calls"].github == 1
+      and .["linearb_agentic_advisor.coding_activity.ai_lines_added"]["-"] == 2 and .["linearb_agentic_advisor.turn.count"]["-"] == 1
+      and .["linearb_agentic_advisor.grade.count"].LOW == 1 and .["linearb_agentic_advisor.tool.calls"]["mcp_github"] == 1' <<<"$m" >/dev/null \
+    && jq -e '.resourceMetrics[0].resource.attributes[0].value.stringValue == "linearb-agentic-advisor-kiro"
+      and ([.. | objects | select(.key == "user.email") | .value.stringValue] | unique == ["dev@example.com"])' "$T"/otlp/00 >/dev/null \
+    && grep -qx "x-auth-key: $OTLP_KEY" "$T/otlp-headers" \
+    && ! grep -q -e "$REPO" -e "fix the parser" -e "$OTLP_KEY" "$T"/otlp/00; }; then otlp_metrics >&2; return 1; fi
+}
+check "otel: a Kiro turn's counts, names, grade and credits go to the collector too, without code, prompts or paths" otlp_sent
+run report Stop
+check "otel: a report with nothing new sends nothing" test "$(nfiles "$T/otlp")" = 1
+teardown
+
+otlp_setup
+otlp_turn 0.5
+echo down > "$T/otlp-code"; run report Stop
+kept_unsent() { [ "$(compgen -G "$OD/*.json" | wc -l | tr -d ' ')" = 1 ] && ! grep -q "$OTLP_KEY" "$OD"/*.json; }
+check "otel: a request the collector can't take is saved without the key" kept_unsent
+cp "$OD"/*.json "$T/first"
+otlp_turn 0.25
+echo 202 > "$T/otlp-code"; run report Stop
+resent() {
+  cmp -s "$T/first" "$T/otlp/01" && [ "$(nfiles "$T/otlp")" = 3 ] && ! compgen -G "$OD/*.json" >/dev/null \
+    && otlp_metrics "$T/otlp/01" "$T/otlp/02" | jq -e '.["linearb_agentic_advisor.credits"]["-"] == 0.75' >/dev/null \
+    && jq -e '.last_flush_ms > 0 and .offset > 0' "$OD/$SID.state" >/dev/null
+}
+check "otel: the next turn resends it unchanged, then its own, and saves the last flush" resent
+teardown
+
+otlp_setup
+export LINEARB_API_TOKEN="test-token"
+otlp_turn 0.5; run report Stop
+general_key() { [ "$(nfiles "$T/otlp")" = 0 ] && [ "$(events_of turn | jq length)" = 1 ]; }
+check "otel: a general LinearB API token keeps custom metrics only" general_key
+unset LINEARB_AGENTIC_ADVISOR_MODES
+otlp_turn 0.5; export LINEARB_API_TOKEN="$OTLP_KEY"; run report Stop
+check "otel: off without coding telemetry" test "$(nfiles "$T/otlp")" = 0
+unset AT LINEARB_OTLP_URL
+teardown
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

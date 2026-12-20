@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.14.0] - 2026-12-20
+
+### Added
+
+- Kiro, observability mode only: with an Agentic Advisor key (`lb_agentic_…`), each report also goes to LinearB's OpenTelemetry collector (`https://otlp.linearb.io`, or `LINEARB_OTLP_URL`) as `linearb_agentic_advisor.*` metrics: edited lines, edits, commits, PRs, turns, tool calls, skills and MCP servers by name, grades, and Kiro's credits. Custom metrics are still sent as before; a general LinearB API token sends custom metrics only. A request that fails is saved without the key and sent again on the next turn of the same UTC day. Run `kiro/install.sh` again to update.
+
+### Fixed
+
+- Kiro: a resumed session (`kiro-cli chat --resume`) counts its next prompt as a new turn. Its time and tool calls no longer go to the turn before.
+
 ## [1.13.0] - 2026-12-17
 
 ### Changed

@@ -19,12 +19,13 @@ from activity_repos import Repo, collect, make_find_commits, make_repo_root
 from activity_turns import CALL_COUNTS, collect_turns
 from events import Metric
 from hooklib import SOURCE, Hook, HookEvent, git, identity, log, repo_url
-from transcript import is_prompt, message, sum_tokens
+from transcript import epoch_ms, is_prompt, message, sum_tokens
 
 MAX_CARRIED_CALLS = 200
 MAX_CARRIED_COMMITS = 100
 MAX_CARRIED_TURNS = 20  # turn starts and replies remembered between reports
 LOCK_TRIES = 50  # x 0.1s waiting for another report of the same session
+TAIL = 64  # bytes before a saved offset: they change when the transcript is rebuilt (Kiro, on resume)
 MAX_TURNS = 10  # per report: one that starts on a long history (a forked session) must not send hundreds of events
 # Every event carries all of these, zeros included, so a missing count never shows up as NULL.
 COUNTS = (
@@ -191,6 +192,15 @@ def subagent_transcripts(transcript):
         return []
 
 
+def _tail(path, offset):
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, offset - TAIL))
+            return f.read(min(offset, TAIL)).hex()
+    except OSError:
+        return ""
+
+
 def _turns_before(transcript, offset):
     """Typed prompts in the part already reported, for a session whose state predates turn counting."""
     turns = read = 0
@@ -222,18 +232,28 @@ def _collect_window(transcript, state_file):
             state = json.load(f)
         offsets, calls = dict(state["offsets"]), dict(state["calls"])
         context, carried = dict(state.get("context") or {}), dict(state.get("turns") or {})
+        tails, seen = dict(state.get("tails") or {}), dict(state.get("seen_ms") or {})
     except (OSError, ValueError, KeyError, TypeError):
-        offsets, calls, context, carried = {}, {}, {}, {}
+        offsets, calls, context, carried, tails, seen = {}, {}, {}, {}, {}, {}
     if "turn" not in context:
         context["turn"] = _turns_before(transcript, offsets.get(transcript, 0))
     records = []
     for path in [transcript] + subagent_transcripts(transcript):
-        lines, offsets[path] = read_new_lines(path, offsets.get(path, 0))
+        offset, after = offsets.get(path, 0), 0
+        if offset and path in tails and _tail(path, offset) != tails[path]:
+            offset, after = 0, seen.get(path, 0)  # rebuilt: read it again, skipping what was already counted
+        lines, offsets[path] = read_new_lines(path, offset)
+        tails[path] = _tail(path, offsets[path])
         for line in lines:
             try:
-                records.append(json.loads(line))
+                r = json.loads(line)
             except ValueError:
                 continue
+            ms = epoch_ms(r.get("timestamp")) if isinstance(r, dict) else 0
+            if after and ms <= after:
+                continue
+            after, seen[path] = 0, max(seen.get(path, 0), ms)
+            records.append(r)
     turns = collect_turns(records, context["turn"], carried)
     collected = collect(records, make_repo_root(), calls, context, make_find_commits(context.setdefault("commits", [])))
     # Save state before reporting: a lost POST drops one window, a resent one would double-count it.
@@ -249,7 +269,7 @@ def _collect_window(transcript, state_file):
         }
         calls = _newest(calls, MAX_CARRIED_CALLS)
         context["commits"] = context["commits"][-MAX_CARRIED_COMMITS:]
-        json.dump({"offsets": offsets, "calls": calls, "context": context, "turns": carried}, f)
+        json.dump({"offsets": offsets, "calls": calls, "context": context, "turns": carried, "tails": tails, "seen_ms": seen}, f)
     os.replace(tmp, state_file)
     return collected, context, turns
 
