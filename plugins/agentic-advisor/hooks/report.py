@@ -18,6 +18,7 @@ from enum import IntEnum
 
 import events
 import hooklib
+import org_settings
 from events import Metric
 from hooklib import SOURCE, Hook, HookEvent, as_dict, log
 from skill_facts import SkillFacts
@@ -211,6 +212,8 @@ class Report:
 
 
 def main():
+    if not org_settings.effort_optimization():
+        return log("skip: effort optimization is off")
     if not events.can_report():
         return
     hook = Hook()

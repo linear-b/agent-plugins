@@ -24,7 +24,7 @@ git clone https://github.com/linear-b/agent-plugins.git
 agent-plugins/plugins/agentic-advisor/kiro/install.sh --token
 ```
 
-`--token` saves your LinearB API token for Kiro: it takes `LINEARB_API_TOKEN` from the environment, or asks for it. Without it, export `LINEARB_API_TOKEN` in the shell you start Kiro from. To update later, run `git -C agent-plugins pull` and the script again. Then start Kiro with the V3 engine (`kiro-cli --v3`); the hooks are V3 only. In the Kiro IDE, trust the folder and reopen its window: the IDE runs hooks only in trusted folders and checks when a window opens. An IDE started from the Dock doesn't see your shell's variables, so use `--token` there. An update keeps the token and mode, or with `--uninstall` to remove it. Add `--observability` to also report coding activity: Kiro doesn't read Claude Code's managed settings, so the installer saves the mode instead (`LINEARB_AGENTIC_ADVISOR_MODES` in the shell still wins).
+`--token` saves your LinearB API token for Kiro: it takes `LINEARB_API_TOKEN` from the environment, or asks for it. Without it, export `LINEARB_API_TOKEN` in the shell you start Kiro from. To update later, run `git -C agent-plugins pull` and the script again. Then start Kiro with the V3 engine (`kiro-cli --v3`); the hooks are V3 only. In the Kiro IDE, trust the folder and reopen its window: the IDE runs hooks only in trusted folders and checks when a window opens. An IDE started from the Dock doesn't see your shell's variables, so use `--token` there. An update keeps the token and mode, or with `--uninstall` to remove it. Add `--observability` to also report coding activity: Kiro doesn't read Claude Code's managed settings, so the installer saves the mode instead (`LINEARB_AGENTIC_ADVISOR_MODES` in the shell still wins, and an admin's saved [org setting](#org-settings) wins over both).
 
 To roll it out to everyone, have your device-management tool (Jamf, Kandji, Intune) run the same command as each developer, with `LINEARB_API_TOKEN` set and `--observability --token`. Kiro's own Enterprise Management can distribute skills but not hooks or environment variables, so it can't install this on its own.
 
@@ -102,6 +102,19 @@ All of this is sent **only to your own LinearB org** — the org your `LINEARB_A
 
 On-prem or regional LinearB? Also add `"LINEARB_API_URL": "https://<your-linearb-api-host>"` (default `https://public-api.linearb.io`). Then **restart Claude Code** (hooks and the skill read the env at launch). If your org's managed settings already set `LINEARB_API_TOKEN`, that value wins over yours. The token is handed to `curl` on stdin, never as a command-line argument, and it is never printed or logged. **Without a token the skill degrades to MEDIUM effort** (it never blocks).
 
+## Org settings
+
+An admin can save two settings for the whole org on LinearB's Agentic Advisor page: **Coding telemetry** (the coding observability below) and **Effort optimization** (the skill running on its own at the start of a code task). Every Claude Code and Kiro machine follows them within about 3 hours, with no reinstall. Kiro machines need this version first: run `kiro/install.sh` again.
+
+**An admin's saved choice beats each machine's own variables**, including your personal `LINEARB_AGENTIC_ADVISOR_ENABLED` switch and `LINEARB_AGENTIC_ADVISOR_MODES`. Until an admin saves a choice, those variables work as before. In order, the value that wins is:
+
+1. the org's saved setting;
+2. the machine's variable: `LINEARB_AGENTIC_ADVISOR_MODES` (`observability` or `all`) for coding telemetry, `LINEARB_AGENTIC_ADVISOR_ENABLED` for effort optimization;
+3. on Kiro, the mode saved by `install.sh --observability`;
+4. the default: coding telemetry off, effort optimization on.
+
+The hooks never wait on the network for this. They read a copy saved in `${XDG_CACHE_HOME:-~/.cache}/agentic-advisor/org/` and refresh it from `GET /api/v1/agentic-advisor/settings` once it's 3 hours old: in the background in Claude Code, and in Kiro inside the hook that runs when a turn ends, for at most 2 seconds. If the refresh fails, the last saved copy stays. The skill reads the same copy for Effort optimization. `LINEARB_TELEMETRY=0` still stops all reporting from your machine.
+
 ## Coding observability (opt-in, off by default)
 
 Add `"LINEARB_AGENTIC_ADVISOR_MODES": "observability"` (or `"all"`) to the same `env` block, usually through managed settings, and at every `Stop` and at `SessionEnd` the plugin reports what the agent did since the last report as the custom metric **`agentic_advisor.coding_activity`**: one event per repo touched, with `value` = lines the agent added. It reads Claude Code's own session transcript (including subagents) and, for commits the agent made, their line counts from local `git`; it prints nothing into the session.
@@ -143,7 +156,7 @@ Both also carry `session_id`, `tool` and the context tags. `tool_name` is a buil
 
 - **Telemetry:** `export LINEARB_TELEMETRY=0` (also accepts `false` / `off` / `no`) and relaunch Claude Code. The skill keeps working with your token; only reporting stops.
 
-- **The skill, just for you:** `export LINEARB_AGENTIC_ADVISOR_ENABLED=false` (also accepts `0` / `off` / `no`), or add `"env": {"LINEARB_AGENTIC_ADVISOR_ENABLED": "false"}` to your `~/.claude/settings.json`, and relaunch Claude Code. The skill stops auto-running and nothing is reported; it still runs if you ask for it by name. This works even when your org installs the plugin through managed settings.
+- **The skill, just for you:** `export LINEARB_AGENTIC_ADVISOR_ENABLED=false` (also accepts `0` / `off` / `no`), or add `"env": {"LINEARB_AGENTIC_ADVISOR_ENABLED": "false"}` to your `~/.claude/settings.json`, and relaunch Claude Code. The skill stops auto-running and nothing is reported; it still runs if you ask for it by name. This works even when your org installs the plugin through managed settings, but not once an admin has saved the org's Effort optimization setting: [that choice wins](#org-settings).
 
 - **Everything:** disable the plugin (`/plugin`) to stop the auto-trigger. The hooks only inject a suggestion to run the skill and (optionally) report a metric — they never block your work.
 

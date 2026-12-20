@@ -15,6 +15,7 @@ from collections import Counter
 
 import events
 import hooklib
+import org_settings
 from activity_repos import Repo, collect, make_find_commits, make_repo_root
 from activity_turns import CALL_COUNTS, collect_turns
 from events import Metric
@@ -295,8 +296,7 @@ def report(transcript, state_file, effort):
 
 
 def main():
-    modes = set((os.environ.get("LINEARB_AGENTIC_ADVISOR_MODES") or "").lower().replace(" ", "").split(","))
-    if not modes & {"observability", "all"} or hooklib.is_off("LINEARB_AGENTIC_ADVISOR_ENABLED"):
+    if not org_settings.observability():
         return
     if not events.can_report("activity: "):
         return

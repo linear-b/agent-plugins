@@ -17,6 +17,7 @@ import re
 from enum import Enum
 
 import hooklib
+import org_settings
 from hooklib import Hook, HookEvent, git, log
 from transcript import EFFORT, GRADED, RAW_RUN, SUBAGENT_TOOLS, blocks, is_doc, is_skill_call, is_skill_read, message
 from transcript import printed_lines, raw_lines
@@ -239,7 +240,8 @@ def on_printed(hook):
 
 
 def main():
-    if hooklib.is_off("LINEARB_AGENTIC_ADVISOR_ENABLED"):
+    org_settings.refresh()
+    if not org_settings.effort_optimization():
         return
     hook = Hook()
     if not hooklib.state_dir():

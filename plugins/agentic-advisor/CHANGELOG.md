@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.15.0] - 2026-12-20
+
+### Added
+
+- [Org settings](README.md#org-settings): Claude Code and Kiro follow the org's **Coding telemetry** and **Effort optimization** settings, saved by an admin in LinearB, within about 3 hours and with no reinstall. The hooks read a saved copy, refreshed every 3 hours, and never wait on the network; a failed refresh keeps the last copy. Kiro: run `kiro/install.sh` again.
+
+### Changed
+
+- **An admin's saved choice beats your personal `LINEARB_AGENTIC_ADVISOR_ENABLED` switch** and `LINEARB_AGENTIC_ADVISOR_MODES`. Until an admin saves a choice, both work as before. With Effort optimization off, the skill stops running on its own and its reports stop, as `LINEARB_AGENTIC_ADVISOR_ENABLED=false` does; coding telemetry follows its own setting.
+
 ## [1.14.0] - 2026-12-20
 
 ### Added
