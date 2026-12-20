@@ -23,6 +23,7 @@ FILES = {"observability": "observability", "effort_optimization": "effort-optimi
 MAX_AGE_S = 3 * 3600
 RETRY_S = 15 * 60  # after a failure that may pass (network, 5xx)
 TIMEOUT_S = 2
+KILL_S = TIMEOUT_S + 0.5  # a curl stuck past its own -m
 MODES_ON = {"observability", "all"}
 
 
@@ -65,7 +66,7 @@ def refresh(wait=False, key=""):
             return
     except OSError:
         pass
-    _stamp(mark, MAX_AGE_S)  # claimed: hooks running meanwhile don't start their own
+    _stamp(mark, RETRY_S)  # claimed, but a fetch that dies is tried again soon
     if wait:
         return _fetch(key, mark)
     if os.fork():
@@ -87,7 +88,7 @@ def _fetch(key, mark):
     command.append(f"{API_URL}/api/v1/agentic-advisor/settings")
     try:
         out = subprocess.run(
-            command, input=f"x-api-key: {key}\n", capture_output=True, text=True, errors="replace", timeout=TIMEOUT_S + 1
+            command, input=f"x-api-key: {key}\n", capture_output=True, text=True, errors="replace", timeout=KILL_S
         )
         body, _, code = out.stdout.rpartition("\n")
     except (OSError, subprocess.SubprocessError):
@@ -99,13 +100,15 @@ def _fetch(key, mark):
     if not isinstance(answer, dict):  # never "not chosen": keep the copy
         # A refused key or a server without the route won't change soon; anything else is tried again sooner.
         _stamp(mark, MAX_AGE_S if code in ("401", "403", "404") else RETRY_S)
-        return log(f"settings: refresh failed (HTTP {code or 'none'}), kept the saved copy")
+        why = "unreadable answer" if code == "200" else f"HTTP {code or 'none'}"
+        return log(f"settings: refresh failed ({why}), kept the saved copy")
     for name, file in FILES.items():
         value = answer.get(name, "")
         if value is None:
             _remove(_path(file))
         elif isinstance(value, bool):
             _write(_path(file), "on" if value else "off")
+    _stamp(mark, MAX_AGE_S)
     shown = ", ".join(f"{name}={_shown(saved(name))}" for name in FILES)
     log(f"settings: refreshed ({shown})")
 

@@ -172,6 +172,40 @@ def test_kiro_never_refreshes_in_the_background(stub, monkeypatch):
     assert calls(stub) == [] and not (org(stub) / "checked").exists()
 
 
+def test_a_fetch_that_dies_is_tried_again_within_the_retry_window(stub, monkeypatch):
+    monkeypatch.setattr(org_settings, "_fetch", lambda key, mark: None)  # killed before it stamps
+    org_settings.refresh(wait=True)
+    assert abs(age(stub) - (org_settings.MAX_AGE_S - org_settings.RETRY_S)) < 5
+
+
+def logged(stub):
+    path = stub / "cache" / "agentic-advisor" / "report.log"
+    return path.read_text() if path.exists() else ""
+
+
+def save(stub, **values):
+    org(stub).mkdir(parents=True, exist_ok=True)
+    for name, value in values.items():
+        (org(stub) / org_settings.FILES[name]).write_text(value + "\n")
+
+
+@pytest.mark.parametrize("saved, modes, reached", [("off", "all", False), ("on", "", True)])
+def test_coding_activity_follows_the_org_telemetry(stub, monkeypatch, saved, modes, reached):
+    monkeypatch.setenv("LINEARB_AGENTIC_ADVISOR_MODES", modes)
+    save(stub, observability=saved)
+    hook("coding_activity", "Stop", dict(os.environ))
+    assert ("activity: skip: no readable transcript" in logged(stub)) is reached  # past the gate, then no transcript
+
+
+@pytest.mark.parametrize("saved, enabled, skipped", [("off", "", True), ("on", "false", False)])
+def test_the_report_follows_the_org_effort_optimization(stub, monkeypatch, saved, enabled, skipped):
+    monkeypatch.setenv("LINEARB_AGENTIC_ADVISOR_ENABLED", enabled)
+    save(stub, effort_optimization=saved)
+    hook("report", "Stop", dict(os.environ))
+    assert ("skip: effort optimization is off" in logged(stub)) is skipped
+    assert ("no readable transcript" in logged(stub)) is not skipped
+
+
 def hook(name, event, env, prompt="fix LINBEE-1 please"):
     data = json.dumps({"hook_event_name": event, "session_id": "s1", "cwd": "/", "prompt": prompt})
     out = subprocess.run([str(HOOKS / "run.sh"), name], input=data, capture_output=True, text=True, env=env)

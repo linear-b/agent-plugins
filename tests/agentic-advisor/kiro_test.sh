@@ -913,6 +913,12 @@ FAIL_GRADE=1 run trigger UserPromptSubmit ',"prompt":"fix ABC-126 in the lexer"'
 failed_prompt_ticket() { grep -q 'unavailable' <<<"$out" && [ "$(jq -r .ticket "$KD/$SID.task")" = ABC-126 ]; }
 check "prompt: the ticket is kept for the task's holds when the prompt's own call fails" failed_prompt_ticket
 : > "$T/args"
+ORG="$XDG_CACHE_HOME/agentic-advisor/org"; mkdir -p "$ORG"; echo off > "$ORG/effort-optimization"
+run trigger UserPromptSubmit ',"prompt":"then fix ABC-125"'
+org_off() { [ "$rc" -eq 0 ] && [ -z "$out" ] && ! grep -q 'ABC-125' "$T/args"; }
+check "prompt: once the org turns effort optimization off mid-session, a ticket gets no figures" org_off
+rm -f "$ORG/effort-optimization"
+: > "$T/args"
 LINEARB_AGENTIC_ADVISOR_ENABLED=false run trigger UserPromptSubmit ',"prompt":"fix ABC-125"' "sess_offsession1"
 off_no_fetch() { [ -z "$out" ] && ! grep -q 'ABC-125' "$T/args"; }
 check "prompt: with the advisor off, a ticket in the prompt fetches nothing" off_no_fetch

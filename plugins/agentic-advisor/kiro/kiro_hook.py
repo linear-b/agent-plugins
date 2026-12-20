@@ -274,7 +274,7 @@ class Adapter:
         # The nudge comes once per session; a later prompt naming a ticket still gets that ticket's figures, but only
         # if this session got figures before: off and baseline sessions never are.
         nudged = session.copy and os.path.isfile(session.file(".nudged"))
-        if not nudge and not (ticket and nudged):
+        if not nudge and not (ticket and nudged and org_settings.effort_optimization()):  # the org may turn it off mid-session
             return
         if nudge:
             print(nudge, end="\n\n")
