@@ -77,6 +77,8 @@ def send(events, hook_event):
     Kiro kills a hook's leftover processes when it exits, so its adapter asks to wait for the send."""
     if not events:
         return
+    if os.environ.get("AGENTIC_ADVISOR_OTLP_EVENTS"):  # the Kiro adapter also sends them over OTLP
+        _keep([payload for _, payload in events], os.environ["AGENTIC_ADVISOR_OTLP_EVENTS"])
     if os.environ.get("AGENTIC_ADVISOR_POST_WAIT"):
         return _post_all(events, hook_event)
     if os.fork():
@@ -89,6 +91,14 @@ def send(events, hook_event):
         _post_all(events, hook_event)
     finally:
         os._exit(0)
+
+
+def _keep(payloads, path):
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.writelines(json.dumps(p) + "\n" for p in payloads)
+    except OSError:
+        pass
 
 
 def _post_all(events, hook_event):
