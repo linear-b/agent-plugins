@@ -1,7 +1,7 @@
 """What the hooks share: settings, the hook's input, the private state folder, the log and git. Stdlib only.
 
 Env: LINEARB_API_TOKEN, LINEARB_API_URL (default https://public-api.linearb.io; set it for on-prem or regional LinearB).
-     LINEARB_TELEMETRY=0 stops reporting, LINEARB_AGENTIC_ADVISOR_ENABLED=0 turns the whole plugin off,
+     LINEARB_TELEMETRY=0 stops reporting, LINEARB_AGENTIC_ADVISOR_ENABLED=0 turns the plugin off unless the org saved a choice (org_settings.py),
      LINEARB_DEBUG=0 stops the log. LINEARB_BASELINE_HOLDOUT_PCT (default 0): % of sessions left without a grade.
 """
 

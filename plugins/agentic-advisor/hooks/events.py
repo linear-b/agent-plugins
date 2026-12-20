@@ -26,7 +26,7 @@ class Metric(str, Enum):
 
 
 def can_report(who=""):
-    for name in ("LINEARB_AGENTIC_ADVISOR_ENABLED", "LINEARB_TELEMETRY"):
+    for name in ("LINEARB_TELEMETRY",):  # each hook checks its own setting (org_settings.py)
         if is_off(name):
             log(f"{who}skip: {name} is off")
             return False

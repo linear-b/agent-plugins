@@ -21,6 +21,7 @@ HOOKS = os.path.join(HERE, "..", "hooks")
 sys.path.insert(0, HOOKS)
 import hooklib  # noqa: E402
 import kiro_transcript  # noqa: E402
+import org_settings  # noqa: E402
 import otlp  # noqa: E402
 import shell_edits  # noqa: E402
 import signals  # noqa: E402
@@ -111,10 +112,9 @@ class Adapter:
 
     def count_shell_edits(self, action):
         """Kiro logs no diff for a shell command's edits: coding activity counts them around the command, if it's on."""
-        modes = self.env["LINEARB_AGENTIC_ADVISOR_MODES"].lower().replace(" ", "").split(",")
-        if not {"observability", "all"} & set(modes) or not self.session.copy:
+        if not org_settings.observability(self.env["LINEARB_AGENTIC_ADVISOR_MODES"]) or not self.session.copy:
             return
-        if any(hooklib.is_off(name) for name in ("LINEARB_AGENTIC_ADVISOR_ENABLED", "LINEARB_TELEMETRY")):
+        if hooklib.is_off("LINEARB_TELEMETRY"):
             return  # nothing to count for a report that won't be sent
         state = os.path.join(self.session.dir, self.session.id + ".shell")
         if not all(map(self.session.file, (".shell.pending", ".shell.edited", ".shell.off"))) or os.path.islink(state + ".d"):
@@ -154,6 +154,7 @@ class Adapter:
     def report(self):
         key = signals.api_token()
         self.env["LINEARB_API_TOKEN"] = key
+        org_settings.refresh(wait=True, key=key)  # here: Kiro kills a detached refresh
         self.env["AGENTIC_ADVISOR_ACCOUNT_EMAIL"] = self.account_email()
         self.env["AGENTIC_ADVISOR_GRADES"] = self.session.file(".grades")
         self.env["AGENTIC_ADVISOR_POST_WAIT"] = "1"  # Kiro kills what a hook leaves running once it exits
@@ -273,7 +274,7 @@ class Adapter:
         # The nudge comes once per session; a later prompt naming a ticket still gets that ticket's figures, but only
         # if this session got figures before: off and baseline sessions never are.
         nudged = session.copy and os.path.isfile(session.file(".nudged"))
-        if not nudge and not (ticket and nudged):
+        if not nudge and not (ticket and nudged and org_settings.effort_optimization()):  # the org may turn it off mid-session
             return
         if nudge:
             print(nudge, end="\n\n")

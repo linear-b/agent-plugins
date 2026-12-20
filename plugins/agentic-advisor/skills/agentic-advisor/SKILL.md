@@ -11,7 +11,7 @@ Run this at the start of a code task to load the repo's current health signals, 
 
 ## Off switch (check first)
 
-Your first Bash call starts with `printf 'enabled=%s effort=%s\n' "${LINEARB_AGENTIC_ADVISOR_ENABLED:-}" "${CLAUDE_EFFORT:-}"`. `effort` is the model's current effort level, used by the verdict (see Effort Change). Unless the user asked for this skill by name, if `enabled` prints `0`, `false`, `off` or `no` (any case), the user turned this skill off: stop here, print no verdict, and carry on with the task normally.
+Your first Bash call starts with `printf 'enabled=%s org=%s effort=%s\n' "${LINEARB_AGENTIC_ADVISOR_ENABLED:-}" "$(cat "${XDG_CACHE_HOME:-$HOME/.cache}/agentic-advisor/org/effort-optimization" 2>/dev/null)" "${CLAUDE_EFFORT:-}"`. `effort` is the model's current effort level, used by the verdict (see Effort Change). `org` is the org's Effort optimization setting, saved by an admin in LinearB, and it wins: `off` means the skill is off, `on` means it's on whatever `enabled` says. When `org` is empty, the org hasn't chosen, and `enabled` printing `0`, `false`, `off` or `no` (any case) means the user turned it off. Unless the user asked for this skill by name, when it's off: stop here, print no verdict, and carry on with the task normally.
 
 ## Output contract (read this first)
 
