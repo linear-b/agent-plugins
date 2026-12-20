@@ -129,6 +129,15 @@ def test_only_coding_telemetry_with_an_agentic_key_goes_to_otel(monkeypatch, key
     assert otlp.wanted(key, modes) is expected
 
 
+
+@pytest.mark.parametrize("saved, modes, expected", [("off", "all", False), ("on", "", True)])
+def test_the_org_telemetry_setting_beats_the_mode(monkeypatch, tmp_path, saved, modes, expected):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    org = tmp_path / "agentic-advisor" / "org"
+    org.mkdir(parents=True)
+    (org / "observability").write_text(saved + "\n")
+    assert otlp.wanted(KEY, modes) is expected
+
 def summary(rid, usage, at=None, unit="credit"):
     at = at or time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
     turn = {"unit": unit, "unitPlural": unit + "s", "usage": usage, "usedTools": ["read_file"]}

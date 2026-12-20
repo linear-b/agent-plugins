@@ -16,6 +16,7 @@ import time
 import uuid
 
 import hooklib
+import org_settings
 from hooklib import TICKET, as_dict, git, log
 
 URL = (os.environ.get("LINEARB_OTLP_URL") or "https://otlp.linearb.io").rstrip("/") + "/v1/metrics"
@@ -45,9 +46,8 @@ ACTIVITY = (
 
 def wanted(key, modes):
     """Coding telemetry is on and the key is the Agentic Advisor's: a general API token keeps custom metrics only."""
-    on = {"observability", "all"} & set(modes.lower().replace(" ", "").split(","))
-    off = any(hooklib.is_off(n) for n in ("LINEARB_AGENTIC_ADVISOR_ENABLED", "LINEARB_TELEMETRY"))
-    return bool(on) and not off and key.startswith(KEY_PREFIX)
+    on = org_settings.observability(modes) and not hooklib.is_off("LINEARB_TELEMETRY")  # the org's choice first
+    return on and key.startswith(KEY_PREFIX)
 
 
 def kept(path):
