@@ -177,11 +177,26 @@ def test_another_token_or_server_ignores_the_copy_and_fetches_its_own(stub, monk
     org_settings.refresh(wait=True)
     monkeypatch.setenv("LINEARB_API_TOKEN", "lb_agentic_other")
     assert org_settings.saved("observability") is None and org_settings.effort_optimization() is True
-    answer(monkeypatch, {"observability": None, "effort_optimization": None})
-    org_settings.refresh(wait=True)  # fresh, but for the other org
-    assert len(calls(stub)) == 2 and org_settings.saved("effort_optimization") is None
+    org_settings.refresh(wait=True)
+    # the old org's files are gone at once (the skill reads them without the scope), and this org's are due soon
+    assert not any((org(stub) / f).exists() for f in ("observability", "effort-optimization", "scope"))
+    assert len(calls(stub)) == 1 and abs(age(stub) - (org_settings.MAX_AGE_S - org_settings.RETRY_S)) < 5
+    old = time.time() - org_settings.MAX_AGE_S - 1
+    os.utime(org(stub) / "checked", (old, old))
+    answer(monkeypatch, {"observability": None, "effort_optimization": True})
+    org_settings.refresh(wait=True)
+    assert len(calls(stub)) == 2 and org_settings.saved("effort_optimization") is True
     monkeypatch.setenv("LINEARB_API_URL", "http://127.0.0.1:8")
     assert org_settings.saved("effort_optimization") is None
+
+
+def test_two_orgs_in_turn_dont_refetch_on_every_hook(stub, monkeypatch):
+    answer(monkeypatch, {"observability": True, "effort_optimization": True})
+    org_settings.refresh(wait=True)
+    for token in ("lb_agentic_b", "lb_agentic_test", "lb_agentic_b", "lb_agentic_test"):
+        monkeypatch.setenv("LINEARB_API_TOKEN", token)
+        org_settings.refresh(wait=True)
+    assert len(calls(stub)) == 1
 
 
 def test_a_fetch_that_dies_is_tried_again_within_the_retry_window(stub, monkeypatch):

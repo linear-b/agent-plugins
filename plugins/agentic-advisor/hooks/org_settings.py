@@ -59,13 +59,15 @@ def refresh(wait=False, key=""):
     """Fetches the settings when the copy is older than 3 hours: detached, or with wait (Kiro) within TIMEOUT_S."""
     key = key or _key()
     mark = _path("checked")
-    if not key or not mark or not shutil.which("curl") or (SOURCE == "kiro" and not wait):
+    if not key or not mark:
         return
-    try:
-        if time.time() - os.lstat(mark).st_mtime < MAX_AGE_S and _read("scope") == _scope(key):
-            return
-    except OSError:
-        pass
+    if _read("scope") not in ("", _scope(key)):  # another org's or server's copy: gone now, so the skill can't read it
+        for file in [*FILES.values(), "scope"]:
+            _remove(_path(file))
+        if _due_in(mark) > RETRY_S:  # this org's soon, but two orgs in turn don't refetch on every hook
+            _stamp(mark, RETRY_S)
+    if not shutil.which("curl") or (SOURCE == "kiro" and not wait) or _due_in(mark) > 0:
+        return
     _stamp(mark, RETRY_S)  # claimed, but a fetch that dies is tried again soon
     if wait:
         return _fetch(key, mark)
@@ -119,6 +121,14 @@ def _fetch(key, mark):
 
 def _shown(value):
     return "unset" if value is None else "on" if value else "off"
+
+
+def _due_in(mark):
+    """Seconds until the next refresh; 0 when there's no mark."""
+    try:
+        return MAX_AGE_S - (time.time() - os.lstat(mark).st_mtime)
+    except OSError:
+        return 0
 
 
 def _key():
