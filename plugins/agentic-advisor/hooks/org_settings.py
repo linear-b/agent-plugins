@@ -47,8 +47,8 @@ def saved(name):
     """True or False as the org saved it; None when it hasn't chosen or no copy was ever fetched."""
     path = _path(FILES[name])
     try:
-        if not path or not hooklib.is_own_file(path):
-            return None
+        if not path or not hooklib.is_own_file(path) or _read("scope") != _scope(_key()):
+            return None  # fetched for another org or server
         with open(path) as f:
             return {"on": True, "off": False}.get(f.read().strip())
     except OSError:
@@ -57,12 +57,12 @@ def saved(name):
 
 def refresh(wait=False, key=""):
     """Fetches the settings when the copy is older than 3 hours: detached, or with wait (Kiro) within TIMEOUT_S."""
-    key = key or token()
+    key = key or _key()
     mark = _path("checked")
     if not key or not mark or not shutil.which("curl") or (SOURCE == "kiro" and not wait):
         return
     try:
-        if time.time() - os.lstat(mark).st_mtime < MAX_AGE_S:
+        if time.time() - os.lstat(mark).st_mtime < MAX_AGE_S and _read("scope") == _scope(key):
             return
     except OSError:
         pass
@@ -102,6 +102,10 @@ def _fetch(key, mark):
         _stamp(mark, MAX_AGE_S if code in ("401", "403", "404") else RETRY_S)
         why = "unreadable answer" if code == "200" else f"HTTP {code or 'none'}"
         return log(f"settings: refresh failed ({why}), kept the saved copy")
+    if _read("scope") != _scope(key):  # another org's choices don't carry over
+        for file in FILES.values():
+            _remove(_path(file))
+        _write(_path("scope"), _scope(key))
     for name, file in FILES.items():
         value = answer.get(name, "")
         if value is None:
@@ -115,6 +119,30 @@ def _fetch(key, mark):
 
 def _shown(value):
     return "unset" if value is None else "on" if value else "off"
+
+
+def _key():
+    """The shell's token, else the one Kiro's installer saved."""
+    try:
+        with open(os.path.join(hooklib.PLUGIN, "kiro", "token")) as f:
+            return token() or f.read().strip()
+    except OSError:
+        return token()
+
+
+def _scope(key):
+    """Which server and token the copy came from, without the token."""
+    api = (os.environ.get("LINEARB_API_URL") or "https://public-api.linearb.io").rstrip("/")
+    return hooklib.sha1(f"{api}\n{key}")[:16] if key else ""
+
+
+def _read(name):
+    path = _path(name)
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
 
 
 def _path(name):

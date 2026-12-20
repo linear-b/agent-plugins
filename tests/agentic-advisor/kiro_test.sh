@@ -914,6 +914,7 @@ failed_prompt_ticket() { grep -q 'unavailable' <<<"$out" && [ "$(jq -r .ticket "
 check "prompt: the ticket is kept for the task's holds when the prompt's own call fails" failed_prompt_ticket
 : > "$T/args"
 ORG="$XDG_CACHE_HOME/agentic-advisor/org"; mkdir -p "$ORG"; echo off > "$ORG/effort-optimization"
+printf '%s\n%s' "$LINEARB_API_URL" "$LINEARB_API_TOKEN" | shasum | cut -c1-16 > "$ORG/scope"   # fetched for this token
 run trigger UserPromptSubmit ',"prompt":"then fix ABC-125"'
 org_off() { [ "$rc" -eq 0 ] && [ -z "$out" ] && ! grep -q 'ABC-125' "$T/args"; }
 check "prompt: once the org turns effort optimization off mid-session, a ticket gets no figures" org_off

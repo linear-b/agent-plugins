@@ -172,6 +172,18 @@ def test_kiro_never_refreshes_in_the_background(stub, monkeypatch):
     assert calls(stub) == [] and not (org(stub) / "checked").exists()
 
 
+def test_another_token_or_server_ignores_the_copy_and_fetches_its_own(stub, monkeypatch):
+    answer(monkeypatch, {"observability": True, "effort_optimization": False})
+    org_settings.refresh(wait=True)
+    monkeypatch.setenv("LINEARB_API_TOKEN", "lb_agentic_other")
+    assert org_settings.saved("observability") is None and org_settings.effort_optimization() is True
+    answer(monkeypatch, {"observability": None, "effort_optimization": None})
+    org_settings.refresh(wait=True)  # fresh, but for the other org
+    assert len(calls(stub)) == 2 and org_settings.saved("effort_optimization") is None
+    monkeypatch.setenv("LINEARB_API_URL", "http://127.0.0.1:8")
+    assert org_settings.saved("effort_optimization") is None
+
+
 def test_a_fetch_that_dies_is_tried_again_within_the_retry_window(stub, monkeypatch):
     monkeypatch.setattr(org_settings, "_fetch", lambda key, mark: None)  # killed before it stamps
     org_settings.refresh(wait=True)
@@ -187,6 +199,7 @@ def save(stub, **values):
     org(stub).mkdir(parents=True, exist_ok=True)
     for name, value in values.items():
         (org(stub) / org_settings.FILES[name]).write_text(value + "\n")
+    (org(stub) / "scope").write_text(org_settings._scope(org_settings._key()) + "\n")
 
 
 @pytest.mark.parametrize("saved, modes, reached", [("off", "all", False), ("on", "", True)])
