@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.15.1] - 2026-12-20
+
+### Changed
+
+- The plugin, the skill and the Kiro installer show the name "LinearB Agentic Advisor". Identifiers (`agentic-advisor`, `agentic_advisor`) are unchanged.
+
 ## [1.15.0] - 2026-12-20
 
 ### Added

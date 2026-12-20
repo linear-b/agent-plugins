@@ -1,4 +1,4 @@
-# agentic-advisor
+# LinearB Agentic Advisor
 
 Sizes the agent's coding **effort** to how fragile the target is — before it writes code.
 
