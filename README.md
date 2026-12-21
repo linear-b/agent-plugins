@@ -51,6 +51,8 @@ AI agents write code the same way whether the target is a calm, well-tested modu
 
 **3. Restart Claude Code.** Hooks and the skill read the environment at launch.
 
+**Using Kiro?** Kiro CLI and the Kiro IDE install with a script instead: see [Kiro CLI and IDE](plugins/agentic-advisor#kiro-cli-and-ide).
+
 <details>
 <summary><strong>Prefer one terminal command?</strong></summary>
 
@@ -111,7 +113,7 @@ See the [plugin README](plugins/agentic-advisor) for triggers, the full grading 
 
 ## Requirements
 
-- [Claude Code](https://docs.claude.com/en/docs/claude-code) with plugin support
+- [Claude Code](https://docs.claude.com/en/docs/claude-code) with plugin support, or [Kiro](https://kiro.dev) (CLI or IDE, V3 engine)
 - A [LinearB](https://linearb.io) account and an org API token (`LINEARB_API_TOKEN`). See [Generating a LinearB API Token](https://linearb.helpdocs.io/article/79fmogrxw3-how-to-generate-release-api-tokens)
 - `git`, `curl`, `jq` and Python 3.9 or newer (`python3`) on your `PATH`, on macOS or Linux (on Windows, use WSL)
 
@@ -126,10 +128,10 @@ See the [plugin README](plugins/agentic-advisor) for triggers, the full grading 
 
 ## Privacy & telemetry
 
-The plugin reports each effort decision to **your own LinearB org**, the one your token belongs to, as the custom metric `agentic_advisor.effort_decision`. That lets you see adoption and grades per developer and repo inside LinearB. Nothing is sent anywhere else.
+The plugin reports each effort decision to **your own LinearB org**, the one your token belongs to, as the custom metric `agentic_advisor.effort_decision`. That lets you see adoption and grades per developer and repo inside LinearB. Nothing is sent anywhere but LinearB: your LinearB API, plus LinearB's collector (`otlp.linearb.io`) on Kiro with coding telemetry on.
 
 - **What's sent:** the grade and its one-line evidence, repo, branch, session title, contributor email and token counts. The [full field list](plugins/agentic-advisor#usage-telemetry-on-by-default) is in the plugin README.
-- **With [coding observability](plugins/agentic-advisor#coding-observability-opt-in-off-by-default) on (off by default):** also activity counts, and the names of the tools, skills and MCP servers used, including your own.
+- **With [coding observability](plugins/agentic-advisor#coding-observability-opt-in-off-by-default) on (off by default):** also activity counts, files touched by extension, and the names of the tools, skills and MCP servers used, including your own.
 - **What's never sent:** source code, file contents or the full text of your prompts.
 - **Turn it off** with `export LINEARB_TELEMETRY=0`. We don't recommend it: your usage then won't appear in your LinearB dashboards.
 - **Token handling:** the API token is passed to `curl` on stdin, never as a command-line argument, and is never printed or logged.
