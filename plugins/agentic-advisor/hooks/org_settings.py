@@ -6,7 +6,7 @@ telemetry, LINEARB_AGENTIC_ADVISOR_ENABLED for effort optimization), then Kiro's
 
 Hooks read only a saved copy, never the network: one file per setting in the private state folder, "on" or "off",
 none while the org hasn't chosen. The skill reads org/effort-optimization itself. A copy older than 3 hours is
-refreshed: in a detached process on Claude Code, inside Kiro's report hook with a 2s limit (Kiro kills what a hook
+refreshed: in a detached process on Claude Code, inside Kiro's prompt and report hooks with a 2s limit (Kiro kills what a hook
 leaves running). A failed refresh keeps the copy; with no copy yet, the machine behaves as before.
 """
 

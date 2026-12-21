@@ -5,6 +5,7 @@
 ### Fixed
 
 - Kiro: the prompt hook fetches the org's settings when the saved copy is missing, stale or from another key, so the first turn after an install or a key change counts shell-made lines. A key change no longer waits 15 minutes for the new org's settings.
+- Kiro: the LinearB figures call at the prompt is capped at 6 seconds (was 8), so it and the settings fetch stay inside Kiro's 10-second hook limit.
 
 ## [1.15.1] - 2026-12-20
 

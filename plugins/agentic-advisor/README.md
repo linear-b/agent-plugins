@@ -113,7 +113,7 @@ An admin can save two settings for the whole org on the LinearB Agentic Advisor 
 3. on Kiro, the mode saved by `install.sh --observability`;
 4. the default: coding telemetry off, effort optimization on.
 
-The hooks never wait on the network for this. They read a copy saved in `${XDG_CACHE_HOME:-~/.cache}/agentic-advisor/org/` and refresh it from `GET /api/v1/agentic-advisor/settings` once it's 3 hours old: in the background in Claude Code, and in Kiro inside the hook that runs when a turn ends, for at most 2 seconds. If the refresh fails, the last saved copy stays. The skill reads the same copy for Effort optimization. `LINEARB_TELEMETRY=0` still stops all reporting from your machine.
+The hooks never wait on the network for this. They read a copy saved in `${XDG_CACHE_HOME:-~/.cache}/agentic-advisor/org/` and refresh it from `GET /api/v1/agentic-advisor/settings` once it's 3 hours old: in the background in Claude Code, and in Kiro inside the hooks that run when you send a prompt and when a turn ends, for at most 2 seconds. If the refresh fails, the last saved copy stays. The skill reads the same copy for Effort optimization. `LINEARB_TELEMETRY=0` still stops all reporting from your machine.
 
 ## Coding observability (opt-in, off by default)
 

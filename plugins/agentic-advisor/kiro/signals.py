@@ -23,7 +23,7 @@ from skill_facts import CURL_ERROR, received  # noqa: E402
 GIT_FACTS = os.path.join(HERE, "..", "skills", "agentic-advisor", "git_facts.py")
 SSH_PORT = re.compile(r"^(ssh://git@(?:\[[^]]*\]|[^:/]*)):\d*/")
 MAX_EVIDENCE = 1500
-TIMEOUT_S = 8  # a cold start can take ~6s; still leaves git_facts.py (~0.5s) room inside Kiro's 10s
+TIMEOUT_S = 6  # with the prompt's settings fetch (2.5s) and git_facts.py (~0.5s), stays inside Kiro's 10s
 
 
 def api_token():
