@@ -8,6 +8,8 @@ At the start of a code task, a bundled hook auto-invokes the `agentic-advisor` s
 
 ## Install
 
+### Claude Code
+
 ```
 /plugin marketplace add linear-b/agent-plugins
 /plugin install agentic-advisor@linearb-ai
@@ -17,20 +19,50 @@ Then add `LINEARB_API_TOKEN` to `~/.claude/settings.json` under `env` (see [Setu
 
 ### Kiro CLI and IDE
 
-Kiro has no plugin marketplace that carries hooks, so a script installs the skill and its hooks into `~/.kiro`:
+Kiro's marketplace can't carry hooks, so a script installs the skill and its hooks into `~/.kiro`:
 
 ```
 git clone https://github.com/linear-b/agent-plugins.git
 agent-plugins/plugins/agentic-advisor/kiro/install.sh --token
 ```
 
-`--token` saves your LinearB API token for Kiro: it takes `LINEARB_API_TOKEN` from the environment, or asks for it. Without it, export `LINEARB_API_TOKEN` in the shell you start Kiro from. To update later, run `git -C agent-plugins pull` and the script again. Then start Kiro with the V3 engine (`kiro-cli --v3`); the hooks are V3 only. In the Kiro IDE, trust the folder and reopen its window: the IDE runs hooks only in trusted folders and checks when a window opens. An IDE started from the Dock doesn't see your shell's variables, so use `--token` there. An update keeps the saved token and mode; `install.sh --uninstall` removes the scripts, skill, hooks, saved token and mode. The token is saved in `~/.kiro/agentic-advisor/kiro/token` (readable only by you), and a `LINEARB_API_TOKEN` exported in Kiro's shell wins over it: to type a different key, run `LINEARB_API_TOKEN= install.sh --token`. Add `--observability` to also report coding activity: Kiro doesn't read Claude Code's managed settings, so the installer saves the mode instead (`LINEARB_AGENTIC_ADVISOR_MODES` in the shell still wins, and an admin's saved [org setting](#org-settings) wins over both).
+Then:
 
-To roll it out to everyone, have your device-management tool (Jamf, Kandji, Intune) run the same command as each logged-in developer (not as root: it installs into that user's home), with `LINEARB_API_TOKEN` set and `--observability --token`. Kiro's own Enterprise Management can distribute skills but not hooks or environment variables, so it can't install this on its own.
+- **Kiro CLI:** start it with `kiro-cli --v3`. The hooks need the V3 engine.
+- **Kiro IDE:** trust the folder and reopen its window. The IDE runs hooks only in trusted folders.
+- **First run:** when Kiro asks to allow the skill, choose **Create allow rule to approve future similar actions** once.
 
-On Kiro the prompt hook fetches the LinearB signals and hands the model only the figures, so the model never sees the token and Kiro's approve-for-me check has nothing to refuse. The first time the skill loads, Kiro asks to allow it: choose **Create allow rule to approve future similar actions** once (Kiro's managed settings can't pre-approve it for an org). The grade, the hold before the first edit, the effort report and coding activity work as in Claude Code, with `source: kiro`. Reports name the signed-in Kiro account's email (`kiro-cli whoami`) as the contributor, ahead of git's; without `kiro-cli` installed, git's email is used. Edit line counts come from Kiro's before/after copies of each edited file, and lines changed by shell commands from comparing the repo's files (ignored ones left out) right before and after each command; that snapshot lives in a private cache folder and is deleted after the command. Not on Kiro: token counts, context size and compactions (Kiro records credits, not tokens) and showing the verdict line as a notice. As in Claude Code, the hold covers Kiro's file-edit tools, not files changed by a shell command.
+**Install options**
 
-With coding telemetry on (the org's [saved setting](#org-settings), or `--observability` until an admin saves one) and a LinearB Agentic Advisor key (`lb_agentic_…`; created in **LinearB → Company Settings → AI Tools → Skills → LinearB Agentic Advisor → Create API key**, Kiro tab, which also shows the install command), each report also goes to LinearB's OpenTelemetry collector, `https://otlp.linearb.io/v1/metrics` (set `LINEARB_OTLP_URL` in Kiro's environment for a regional or on-prem host), as `linearb_agentic_advisor.*` metrics under the service `linearb-agentic-advisor-kiro`. It sends the same counts as coding activity, plus each turn's Kiro credits: edited lines, edits, commits, PRs, turns and active time, tool calls, skills and MCP servers by their real names (your own included), files touched by extension (such as `py` or `ts`), and grades. Each count carries the contributor's email, the repo's name, the branch, its ticket and the session id; never code, prompts, file paths or commands. Custom metrics are still sent as before, and a general LinearB API token sends custom metrics only. A request that fails is saved without the key in `~/.cache/agentic-advisor/kiro/otlp/` and sent again, unchanged, on the next turn of the same UTC day; an older one is dropped.
+| Option | What it does |
+| --- | --- |
+| `--token` | Saves your key for Kiro, from `LINEARB_API_TOKEN` or by asking. Needed for an IDE started from the Dock. |
+| `--observability` | Also reports coding activity, until an admin saves the [org setting](#org-settings). |
+| `--uninstall` | Removes the scripts, skill, hooks, saved key and mode. |
+
+**Good to know**
+
+- **Update:** `git -C agent-plugins pull`, then run the script again. The saved key and mode stay.
+- **Saved key:** `~/.kiro/agentic-advisor/kiro/token`, readable only by you. A `LINEARB_API_TOKEN` exported in Kiro's shell wins over it. To enter a different key: `LINEARB_API_TOKEN= install.sh --token`.
+- **Mode:** `LINEARB_AGENTIC_ADVISOR_MODES` in the shell wins over the saved mode, and the [org setting](#org-settings) wins over both.
+- **Roll out to everyone:** have Jamf, Kandji or Intune run the same command as each logged-in developer (not as root), with `LINEARB_API_TOKEN` set and `--observability --token`. Kiro's Enterprise Management can't ship hooks, so it can't do this alone.
+
+**How it works on Kiro**
+
+- Same as Claude Code: the grade, the hold before the first edit, the effort report and coding activity, with `source: kiro`.
+- The prompt hook fetches LinearB's figures itself, so the model never sees the key.
+- The contributor is the signed-in Kiro account (`kiro-cli whoami`), or git's email without `kiro-cli`.
+- Lines count from Kiro's own edits and from shell commands. For shell commands it snapshots the repo's files (ignored ones left out) before and after each command, in a private cache folder deleted right after.
+- Not on Kiro: token counts, context size and compactions (Kiro records credits, not tokens), and the verdict as a notice. The hold covers Kiro's file-edit tools, not shell commands.
+
+**Coding telemetry to LinearB's collector**
+
+Needs coding telemetry on (the [org setting](#org-settings), or `--observability`) and a LinearB Agentic Advisor key (`lb_agentic_…`, from **LinearB → Company Settings → AI Tools → Skills → LinearB Agentic Advisor → Create API key**, Kiro tab). A general LinearB API token sends custom metrics only.
+
+- **Where:** `https://otlp.linearb.io/v1/metrics` (set `LINEARB_OTLP_URL` for a regional or on-prem host), as `linearb_agentic_advisor.*` metrics under the service `linearb-agentic-advisor-kiro`. Custom metrics are still sent as before.
+- **What:** edited lines, edits, commits, PRs, turns, active time, tool calls, skill and MCP server names (your own included), files touched by extension (`py`, `ts`), grades and each turn's Kiro credits.
+- **Tagged with:** the contributor's email, repo name, branch, ticket and session id. Never code, prompts, file paths or commands.
+- **Retries:** a failed send is saved without the key in `~/.cache/agentic-advisor/kiro/otlp/` and sent again on the next turn of the same UTC day; an older one is dropped.
 
 ## What you'll see
 
