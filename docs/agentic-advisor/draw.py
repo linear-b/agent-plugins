@@ -103,19 +103,19 @@ class Pen:
 
 
 TITLE = ("What agentic-advisor looks at: LinearB repo health, incidents and ticket; local git history on the files "
-         "you touch; and your request. Effort is the highest of the three. Only the grade and its metadata are "
-         "reported to your own LinearB org; never code, file contents or full prompts.")
+         "you touch; and your request. Effort is the highest of the three. The grade, its metadata and, with coding "
+         "telemetry on, activity counts are reported to your own LinearB org; never code, file contents or full prompts.")
 
 
 def wide():
     p = Pen(7)
     p.text(590, 40, "What LinearB looks at before your agent writes code", 30, anchor="middle", weight="700")
     p.box(20, 330, 220, 130, "warn", ["You start a code task", "prompt, ticket key,", "or first file edit"], 18)
-    p.zone(290, 80, 560, 250, "lb", "1. LinearB API (your org, read-only)", "repo health cached 24h · ticket only when a key is named")
+    p.zone(290, 80, 560, 250, "lb", "1. LinearB API (your org, read-only)", "one grade call · ticket only when a key is named")
     p.card(308, 130, 170, 145, "lb", ["Repo health", "rework % (30d)", "unreviewed", "merges"], 18)
     p.card(493, 130, 170, 145, "lb", ["Incidents", "recent + open,", "org-wide"], 18)
     p.card(678, 130, 155, 145, "lb", ["Ticket", "type, priority,", "points, labels"], 18)
-    p.zone(290, 350, 560, 220, "git", "2. Local git (stays on your machine)", "only on fragile repos or sensitive files")
+    p.zone(290, 350, 560, 220, "git", "2. Local git (only the counts are sent)", "only on fragile repos or sensitive files")
     p.card(308, 400, 255, 120, "git", ["Files you'll touch", "lines rewritten (90d)", "fix / revert hints"], 18)
     p.card(578, 400, 255, 120, "git", ["Ownership", "who owns the lines,", "is it your code?"], 18)
     p.zone(290, 590, 560, 125, "req", "3. Your request (no calls)")
@@ -130,11 +130,11 @@ def wide():
     p.box(905, 506, 255, 56, "warn", ["MEDIUM", "normal care"], 17)
     p.box(905, 572, 255, 66, "bad", ["HIGH", "guards, tests, questions"], 17)
     p.text(1032, 665, "printed as one verdict line", 17, color=MUTED, anchor="middle")
-    p.zone(290, 740, 870, 150, "warn", "Reported to your own LinearB org (turn off: LINEARB_TELEMETRY=0)")
-    p.card(308, 788, 500, 84, "ok", ["Sent", "grade + evidence, repo, branch, ticket key,", "your email, token counts"], 17)
-    p.card(825, 788, 318, 84, "bad", ["Never sent", "source code, file contents,", "full prompts"], 17)
+    p.zone(290, 740, 870, 178, "warn", "Reported to your own LinearB org (turn off: LINEARB_TELEMETRY=0)")
+    p.card(308, 788, 500, 112, "ok", ["Sent", "grade + evidence, repo, branch, ticket key,", "your email, token counts; with coding telemetry:", "activity counts, file types, tool names"], 17)
+    p.card(825, 788, 318, 112, "bad", ["Never sent", "source code, file contents,", "full prompts"], 17)
     p.arrow([(1160, 605), (1185, 605), (1185, 760), (1162, 760)], color="var(--attention,#b45309)", dashed=True)
-    return p.svg(1200, 910, TITLE, "wide")
+    return p.svg(1200, 938, TITLE, "wide")
 
 
 def tall():
@@ -143,11 +143,11 @@ def tall():
     p.text(300, 70, "before your agent writes code", 20, color=MUTED, anchor="middle")
     p.box(40, 95, 520, 80, "warn", ["You start a code task", "prompt, ticket key, or first file edit"], 19)
     p.arrow([(300, 175), (300, 205)])
-    p.zone(20, 205, 560, 310, "lb", "1. LinearB API (your org, read-only)", "repo health is cached for 24 hours")
+    p.zone(20, 205, 560, 310, "lb", "1. LinearB API (your org, read-only)", "one grade call")
     p.card(40, 255, 250, 115, "lb", ["Repo health", "rework % (30d)", "unreviewed merges"], 19)
     p.card(310, 255, 250, 115, "lb", ["Incidents", "recent + open", "org-wide"], 19)
     p.card(40, 385, 520, 85, "lb", ["Ticket", "type, priority, points, labels", "(only when a key is named)"], 18)
-    p.zone(20, 535, 560, 225, "git", "2. Local git (stays on your machine)", "only on fragile repos or sensitive files")
+    p.zone(20, 535, 560, 225, "git", "2. Local git (only the counts are sent)", "only on fragile repos or sensitive files")
     p.card(40, 585, 250, 125, "git", ["Files you'll touch", "lines rewritten", "(90d), fix/revert"], 19)
     p.card(310, 585, 250, 125, "git", ["Ownership", "who owns the lines,", "is it your code?"], 19)
     p.zone(20, 780, 560, 130, "req", "3. Your request (no calls)")
@@ -160,10 +160,10 @@ def tall():
     p.box(404, 1050, 176, 80, "bad", ["HIGH", "guards + tests"], 18)
     p.text(300, 1160, "printed as one verdict line", 18, color=MUTED, anchor="middle")
     p.arrow([(300, 1172), (300, 1198)], color="var(--attention,#b45309)", dashed=True)
-    p.zone(20, 1200, 560, 300, "warn", "Reported to your own LinearB org", "turn off: LINEARB_TELEMETRY=0")
-    p.card(40, 1250, 520, 95, "ok", ["Sent", "grade + evidence, repo, branch,", "ticket key, your email, token counts"], 18)
-    p.card(40, 1360, 520, 90, "bad", ["Never sent", "source code, file contents, full prompts"], 18)
-    return p.svg(600, 1520, TITLE, "tall")
+    p.zone(20, 1200, 560, 345, "warn", "Reported to your own LinearB org", "turn off: LINEARB_TELEMETRY=0")
+    p.card(40, 1250, 520, 140, "ok", ["Sent", "grade + evidence, repo, branch,", "ticket key, your email, token counts;", "with coding telemetry: activity counts,", "file types, tool names"], 18)
+    p.card(40, 1405, 520, 90, "bad", ["Never sent", "source code, file contents, full prompts"], 18)
+    return p.svg(600, 1565, TITLE, "tall")
 
 
 open(OUT + "/context.svg", "w").write(wide())
