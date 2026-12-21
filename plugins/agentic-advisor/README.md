@@ -99,7 +99,7 @@ Each effort decision is reported to **your own LinearB org** as the custom metri
 
 - **Sent:** the grade and its evidence, contributor email, repo, branch, ticket, session title, model and token counts.
 - **Never sent:** code, file contents or prompts.
-- **Where:** your LinearB API only (`public-api.linearb.io`, or `LINEARB_API_URL`). It never blocks a turn. Kiro's turn-end hook waits for the send, at most 5 seconds.
+- **Where:** your LinearB API only (`public-api.linearb.io`, or `LINEARB_API_URL`). It never blocks a turn. Kiro's turn-end hook waits for its sends, a few seconds per request.
 - **Off:** `export LINEARB_TELEMETRY=0`.
 
 Every field: [telemetry reference](../../docs/agentic-advisor/telemetry.md#effort-events-on-by-default).
