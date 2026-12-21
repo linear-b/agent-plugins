@@ -103,7 +103,7 @@ Start a code task (`fix the retry bug in billing/client.ts`) and the agent print
 ## How it works
 
 <p align="center">
-  <img src="docs/agentic-advisor/context.svg" alt="What agentic-advisor looks at: LinearB repo health, incidents and ticket; local git history on the files you touch; and your request. Effort is the highest of the three. Only the grade and its metadata are reported to your own LinearB org, never code or prompts." width="100%">
+  <img src="docs/agentic-advisor/context.svg" alt="What agentic-advisor looks at: LinearB repo health, incidents and ticket; local git history on the files you touch; and your request. Effort is the highest of the three. The grade and its metadata, plus activity counts, file types and tool names when coding telemetry is on, are reported to your own LinearB org, never code or prompts." width="100%">
 </p>
 
 - **Repo health** comes from LinearB's public API: rework rate (bands match LinearB's own benchmark), unreviewed merges and recent incidents.
