@@ -104,6 +104,8 @@ class Adapter:
         self.payload = self.claude_payload()
         if report:
             return self.report()
+        if self.event == HookEvent.PROMPT:  # the turn's hooks read the copy: a missing or other org's one counts nothing
+            org_settings.refresh(wait=True, key=signals.api_token())
         self.trigger()
         if self.event == HookEvent.PRE_TOOL and self.tool == "Bash":
             self.count_shell_edits("mark")

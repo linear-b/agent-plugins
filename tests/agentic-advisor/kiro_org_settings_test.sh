@@ -198,10 +198,10 @@ teardown
 setup; org_says false false "$KEY_A"; org_says true true "$KEY_B"; export LINEARB_AGENTIC_ADVISOR_MODES=observability
 telemetry; first="$got"
 export LINEARB_API_TOKEN="$KEY_B"; prompt
-switched_out() { [ "$first" = "0 0" ] && [ "$(saved observability)" = none ] && [ "$(saved effort-optimization)" = none ] && nudged; }
-check "token switch: the other org's copy is dropped at the next prompt, and the machine's variables decide" switched_out
-touch -t 202001010000 "$ORG/checked"; telemetry
-check "token switch: the next due refresh fetches the new org's settings with its own key" sends "1 1"
+switched_now() { [ "$first" = "0 0" ] && [ "$(saved observability)" = on ] && [ "$(tail -1 "$T/settings-calls")" = "$KEY_B" ] && nudged; }
+check "token switch: the next prompt drops the other org's copy and fetches the new org's settings with its own key" switched_now
+telemetry
+check "token switch: that same turn already follows the new org's settings" sends "1 1"
 teardown
 
 # ---------------------------------------------------------------- effort optimization: which value wins
@@ -238,10 +238,10 @@ teardown
 
 # ---------------------------------------------------------------- shell edits (counted around the command)
 
-shell_case() { # $1 org's observability, $2 MODES, $3 want counted (yes/no), $4 name
+shell_case() { # $1 org's observability, $2 MODES, $3 want counted (yes/no), $4 name, $5 "first" = no Stop before it
   setup; org_says "$1" null; [ -n "$2" ] && export LINEARB_AGENTIC_ADVISOR_MODES="$2"
   mkdir -p "$REPO/src"; printf 'a\nb\n' > "$REPO/src/app.py"; git -C "$REPO" add src; git -C "$REPO" commit -q -m base
-  stop
+  if [ "${5:-}" = first ]; then prompt; else stop; fi
   local cmd='printf "x\ny\n" >> src/app.py' p
   p="$(jq -cn --arg c "$cmd" '{tool_name: "execute_bash", tool_input: {command: $c}} | tojson | .[1:-1] | ",\(.)"' -r)"
   run trigger PreToolUse "$p"; (cd "$REPO" && eval "$cmd"); run trigger PostToolUse "$p"
@@ -254,6 +254,7 @@ shell_case() { # $1 org's observability, $2 MODES, $3 want counted (yes/no), $4 
 }
 shell_case true "" yes "shell edits: org saved telemetry on -> a shell command's lines are counted"
 shell_case false observability no "shell edits: org saved telemetry off beats MODES -> nothing counted or sent"
+shell_case true "" yes "shell edits: the first turn after install counts them (the prompt fetches the settings)" first
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

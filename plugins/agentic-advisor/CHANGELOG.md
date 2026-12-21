@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.15.2] - 2026-12-21
+
+### Fixed
+
+- Kiro: the prompt hook fetches the org's settings when the saved copy is missing, stale or from another key, so the first turn after an install or a key change counts shell-made lines. A key change no longer waits 15 minutes for the new org's settings.
+
 ## [1.15.1] - 2026-12-20
 
 ### Changed

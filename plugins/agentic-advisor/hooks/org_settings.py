@@ -64,7 +64,9 @@ def refresh(wait=False, key=""):
     if _read("scope") not in ("", _scope(key)):  # another org's or server's copy: gone now, so the skill can't read it
         for file in [*FILES.values(), "scope"]:
             _remove(_path(file))
-        if _due_in(mark) > RETRY_S:  # this org's soon, but two orgs in turn don't refetch on every hook
+        if wait:  # Kiro refreshes only at a prompt or a turn's end: fetch the new org's now
+            _remove(mark)
+        elif _due_in(mark) > RETRY_S:  # this org's soon, but two orgs in turn don't refetch on every hook
             _stamp(mark, RETRY_S)
     if not shutil.which("curl") or (SOURCE == "kiro" and not wait) or _due_in(mark) > 0:
         return
