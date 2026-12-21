@@ -39,17 +39,21 @@ AI agents write code the same way whether the target is a calm, well-tested modu
 /plugin install agentic-advisor@linearb-ai
 ```
 
-**2. Create a LinearB API token** (**LinearB → Settings → API Tokens → Create API Token**, [step-by-step guide](https://linearb.helpdocs.io/article/79fmogrxw3-how-to-generate-release-api-tokens)) and add it to `~/.claude/settings.json` under `env`, so every Claude Code session gets it however you launch it:
+**2. Create the key** (**LinearB → Company Settings → AI Tools → Skills → LinearB Agentic Advisor → Create API key**; it shows the key and the managed-settings JSON to copy) and add it to `~/.claude/settings.json` under `env`, so every Claude Code session gets it however you launch it:
 
 ```json
 {
   "env": {
-    "LINEARB_API_TOKEN": "<your LinearB API token>"
+    "LINEARB_API_TOKEN": "<your LinearB Agentic Advisor key>"
   }
 }
 ```
 
+A general LinearB API token (**Settings → API Tokens**) also works, but only an Agentic Advisor key (`lb_agentic_…`) sends Kiro's detailed activity to LinearB's collector.
+
 **3. Restart Claude Code.** Hooks and the skill read the environment at launch.
+
+**Using Kiro?** Kiro CLI and the Kiro IDE install with a script instead: see [Kiro CLI and IDE](plugins/agentic-advisor#kiro-cli-and-ide).
 
 <details>
 <summary><strong>Prefer one terminal command?</strong></summary>
@@ -69,7 +73,7 @@ Admins can install and enable the plugin for every developer from **Claude.ai ad
 ```json
 {
   "env": {
-    "LINEARB_API_TOKEN": "<token from LinearB > Settings > API Tokens>"
+    "LINEARB_API_TOKEN": "<your LinearB Agentic Advisor key>"
   },
   "extraKnownMarketplaces": {
     "linearb-ai": {
@@ -92,9 +96,9 @@ The token in managed settings is pushed to every developer's machine. Use a toke
 
 Start a code task (`fix the retry bug in billing/client.ts`) and the agent prints its verdict before it edits anything:
 
-> LinearB: api-service — LOW effort (healthy: rework 0.4%, 0 unreviewed merges, no incidents).
+> LinearB: api-service — Reduced effort (high → low; healthy: rework 0.4%, 0 unreviewed merges, no incidents).
 
-> LinearB: payments-service — HIGH effort (rework 9.5% NEEDS FOCUS; target PaymentForm.tsx: ~140 lines rewritten/90d) — smallest viable change, defensive validation, focused test.
+> LinearB: payments-service — Raised effort (medium → high; rework 9.5% NEEDS FOCUS; target PaymentForm.tsx: ~140 lines rewritten/90d) — smallest viable change, defensive validation, focused test.
 
 ## How it works
 
@@ -102,7 +106,7 @@ Start a code task (`fix the retry bug in billing/client.ts`) and the agent print
   <img src="docs/agentic-advisor/context.svg" alt="What agentic-advisor looks at: LinearB repo health, incidents and ticket; local git history on the files you touch; and your request. Effort is the highest of the three. Only the grade and its metadata are reported to your own LinearB org, never code or prompts." width="100%">
 </p>
 
-- **Repo health** comes from LinearB's public API: rework rate (bands match LinearB's own benchmark), unreviewed merges and recent incidents. It's cached per repo for 24 hours.
+- **Repo health** comes from LinearB's public API: rework rate (bands match LinearB's own benchmark), unreviewed merges and recent incidents.
 - **Task complexity** is graded from the request itself, so a demanding change in a calm repo still gets real care.
 - **Change area** runs when the repo already grades MEDIUM/HIGH or the change touches sensitive code (auth, payments, migrations, concurrency, public API, crypto). It looks at the exact files being touched, using local git history only: how much existing code was rewritten over 90 days, and who owns it.
 - **It never blocks.** If LinearB is unreachable or no token is set, the grade falls back to MEDIUM and work continues.
@@ -111,8 +115,8 @@ See the [plugin README](plugins/agentic-advisor) for triggers, the full grading 
 
 ## Requirements
 
-- [Claude Code](https://docs.claude.com/en/docs/claude-code) with plugin support
-- A [LinearB](https://linearb.io) account and an org API token (`LINEARB_API_TOKEN`). See [Generating a LinearB API Token](https://linearb.helpdocs.io/article/79fmogrxw3-how-to-generate-release-api-tokens)
+- [Claude Code](https://docs.claude.com/en/docs/claude-code) with plugin support, or [Kiro](https://kiro.dev) (CLI or IDE, V3 engine)
+- A [LinearB](https://linearb.io) account and an API token (`LINEARB_API_TOKEN`): a LinearB Agentic Advisor key, created as in the [quick start](#quick-start), or a general org API token
 - `git`, `curl`, `jq` and Python 3.9 or newer (`python3`) on your `PATH`, on macOS or Linux (on Windows, use WSL)
 
 ## Configuration
@@ -126,10 +130,10 @@ See the [plugin README](plugins/agentic-advisor) for triggers, the full grading 
 
 ## Privacy & telemetry
 
-The plugin reports each effort decision to **your own LinearB org**, the one your token belongs to, as the custom metric `agentic_advisor.effort_decision`. That lets you see adoption and grades per developer and repo inside LinearB. Nothing is sent anywhere else.
+The plugin reports each effort decision to **your own LinearB org**, the one your token belongs to, as the custom metric `agentic_advisor.effort_decision`. That lets you see adoption and grades per developer and repo inside LinearB. Nothing is sent anywhere but LinearB: your LinearB API, plus LinearB's collector (`otlp.linearb.io`) on Kiro with coding telemetry on.
 
 - **What's sent:** the grade and its one-line evidence, repo, branch, session title, contributor email and token counts. The [full field list](plugins/agentic-advisor#usage-telemetry-on-by-default) is in the plugin README.
-- **With [coding observability](plugins/agentic-advisor#coding-observability-opt-in-off-by-default) on (off by default):** also activity counts, and the names of the tools, skills and MCP servers used, including your own.
+- **With [coding observability](plugins/agentic-advisor#coding-observability-opt-in-off-by-default) on (off by default):** also activity counts, files touched by extension, and the names of the tools, skills and MCP servers used, including your own.
 - **What's never sent:** source code, file contents or the full text of your prompts.
 - **Turn it off** with `export LINEARB_TELEMETRY=0`. We don't recommend it: your usage then won't appear in your LinearB dashboards.
 - **Token handling:** the API token is passed to `curl` on stdin, never as a command-line argument, and is never printed or logged.
