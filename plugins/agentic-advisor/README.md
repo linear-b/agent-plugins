@@ -73,7 +73,7 @@ Everything works as in Claude Code, with `source: kiro`. The contributor is the 
 - **Files (phase 2):** on fragile repos or sensitive code, it checks how much of each file was rewritten in 90 days and who owns it.
 - **Stays out of the way:** questions and reviews aren't graded. Comment, doc and formatting edits cap at LOW.
 
-**When it runs:** once per repo per session, on a ticket key, a code-task word (fix, implement, refactor…), or the first source edit or subagent. If the agent graded but never printed the verdict, its edits wait until it does (at most 3 times per repo and session).
+**When it runs:** once per repo per session, on a ticket key, a code-task word (fix, implement, refactor…), or the first source edit or subagent. If the agent graded but never printed the verdict, its edits and subagent spawns wait until it does (at most 3 times per repo and session).
 
 ## Org settings
 
