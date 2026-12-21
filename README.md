@@ -49,7 +49,7 @@ AI agents write code the same way whether the target is a calm, well-tested modu
 }
 ```
 
-A general LinearB API token (**Settings → API Tokens**) also works in Claude Code, but only an Agentic Advisor key (`lb_agentic_…`) can send Kiro activity.
+A general LinearB API token (**Settings → API Tokens**) also works, but only an Agentic Advisor key (`lb_agentic_…`) sends Kiro's detailed activity to LinearB's collector.
 
 **3. Restart Claude Code.** Hooks and the skill read the environment at launch.
 
@@ -116,7 +116,7 @@ See the [plugin README](plugins/agentic-advisor) for triggers, the full grading 
 ## Requirements
 
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) with plugin support, or [Kiro](https://kiro.dev) (CLI or IDE, V3 engine)
-- A [LinearB](https://linearb.io) account and a LinearB Agentic Advisor key (`LINEARB_API_TOKEN`), created as in the [quick start](#quick-start)
+- A [LinearB](https://linearb.io) account and an API token (`LINEARB_API_TOKEN`): a LinearB Agentic Advisor key, created as in the [quick start](#quick-start), or a general org API token
 - `git`, `curl`, `jq` and Python 3.9 or newer (`python3`) on your `PATH`, on macOS or Linux (on Windows, use WSL)
 
 ## Configuration

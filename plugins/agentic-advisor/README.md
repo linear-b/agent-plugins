@@ -90,7 +90,7 @@ Two more events say how the skill was used. They carry the same contributor, rep
 
 All of this is sent **only to your own LinearB org** — the org your `LINEARB_API_TOKEN` belongs to — over HTTPS to your LinearB API (`public-api.linearb.io` unless you set `LINEARB_API_URL`), and on Kiro with coding telemetry on also to LinearB's collector (`otlp.linearb.io`); nothing goes anywhere else. It's the same data you can already see in your LinearB workspace, readable there by metric name, such as `agentic_advisor.effort_decision` (group by contributor / repo / effort level).
 
-**Setup** — this plugin reads LinearB entirely through the **public API** (no MCP connector). Create the key (**LinearB → Company Settings → AI Tools → Skills → LinearB Agentic Advisor → Create API key**; a general token from **Settings → API Tokens** also works, but sends no Kiro activity) and add it to `~/.claude/settings.json` under `env`; the *same* token both reads health signals and reports telemetry. Rolling out to the whole org? Put the same `env` block in your Claude Code managed settings instead (see the repo README).
+**Setup** — this plugin reads LinearB entirely through the **public API** (no MCP connector). Create the key (**LinearB → Company Settings → AI Tools → Skills → LinearB Agentic Advisor → Create API key**; a general token from **Settings → API Tokens** also works, but doesn't send Kiro's detailed activity to LinearB's collector) and add it to `~/.claude/settings.json` under `env`; the *same* token both reads health signals and reports telemetry. Rolling out to the whole org? Put the same `env` block in your Claude Code managed settings instead (see the repo README).
 
 ```json
 {
@@ -104,7 +104,7 @@ On-prem or regional LinearB? Also add `"LINEARB_API_URL": "https://<your-linearb
 
 ## Org settings
 
-An admin can save two settings for the whole org on the LinearB Agentic Advisor page: **Coding telemetry** (the coding observability below) and **Effort optimization** (the skill running on its own at the start of a code task). Every Claude Code and Kiro machine follows them within about 3 hours, with no reinstall; a new install reads them right away, so save them before developers install. Kiro machines need this version first: run `kiro/install.sh` again.
+An admin can save two settings for the whole org on the LinearB Agentic Advisor page: **Coding telemetry** (the coding observability below) and **Effort optimization** (the skill running on its own at the start of a code task). Every Claude Code and Kiro machine follows them within about 3 hours, with no reinstall; a new install reads them during its first turn (Kiro: at the end of it), so save them before developers install. Kiro machines need this version first: run `kiro/install.sh` again.
 
 **An admin's saved choice beats each machine's own variables**, including your personal `LINEARB_AGENTIC_ADVISOR_ENABLED` switch and `LINEARB_AGENTIC_ADVISOR_MODES`. Until an admin saves a choice, those variables work as before. In order, the value that wins is:
 
