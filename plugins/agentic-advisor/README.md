@@ -91,7 +91,7 @@ What wins, top first:
 3. On Kiro, the mode saved by `install.sh --observability`.
 4. The default.
 
-Claude Code's hooks never wait on the network, and Kiro's turn-end hook waits at most 2 seconds: they read a copy in `${XDG_CACHE_HOME:-~/.cache}/agentic-advisor/org/` and refresh it from `GET /api/v1/agentic-advisor/settings` when it's 3 hours old. If a refresh fails, the last copy stays.
+Claude Code's hooks never wait on the network, and Kiro's prompt and turn-end hooks wait at most 2 seconds: they read a copy in `${XDG_CACHE_HOME:-~/.cache}/agentic-advisor/org/` and refresh it from `GET /api/v1/agentic-advisor/settings` when it's 3 hours old (in Kiro also when it's missing or from another key). If a refresh fails, the last copy stays.
 
 ## Usage telemetry (on by default)
 

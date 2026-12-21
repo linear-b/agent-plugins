@@ -6,7 +6,7 @@ telemetry, LINEARB_AGENTIC_ADVISOR_ENABLED for effort optimization), then Kiro's
 
 Hooks read only a saved copy, never the network: one file per setting in the private state folder, "on" or "off",
 none while the org hasn't chosen. The skill reads org/effort-optimization itself. A copy older than 3 hours is
-refreshed: in a detached process on Claude Code, inside Kiro's report hook with a 2s limit (Kiro kills what a hook
+refreshed: in a detached process on Claude Code, inside Kiro's prompt and report hooks with a 2s limit (Kiro kills what a hook
 leaves running). A failed refresh keeps the copy; with no copy yet, the machine behaves as before.
 """
 
@@ -64,7 +64,9 @@ def refresh(wait=False, key=""):
     if _read("scope") not in ("", _scope(key)):  # another org's or server's copy: gone now, so the skill can't read it
         for file in [*FILES.values(), "scope"]:
             _remove(_path(file))
-        if _due_in(mark) > RETRY_S:  # this org's soon, but two orgs in turn don't refetch on every hook
+        if wait:  # Kiro refreshes only at a prompt or a turn's end: fetch the new org's now
+            _remove(mark)
+        elif _due_in(mark) > RETRY_S:  # this org's soon, but two orgs in turn don't refetch on every hook
             _stamp(mark, RETRY_S)
     if not shutil.which("curl") or (SOURCE == "kiro" and not wait) or _due_in(mark) > 0:
         return
