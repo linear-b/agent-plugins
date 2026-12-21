@@ -91,7 +91,7 @@ What wins, top first:
 3. On Kiro, the mode saved by `install.sh --observability`.
 4. The default.
 
-The hooks never wait on the network: they read a copy in `${XDG_CACHE_HOME:-~/.cache}/agentic-advisor/org/` and refresh it from `GET /api/v1/agentic-advisor/settings` when it's 3 hours old. If a refresh fails, the last copy stays.
+Claude Code's hooks never wait on the network, and Kiro's turn-end hook waits at most 2 seconds: they read a copy in `${XDG_CACHE_HOME:-~/.cache}/agentic-advisor/org/` and refresh it from `GET /api/v1/agentic-advisor/settings` when it's 3 hours old. If a refresh fails, the last copy stays.
 
 ## Usage telemetry (on by default)
 
@@ -99,7 +99,7 @@ Each effort decision is reported to **your own LinearB org** as the custom metri
 
 - **Sent:** the grade and its evidence, contributor email, repo, branch, ticket, session title, model and token counts.
 - **Never sent:** code, file contents or prompts.
-- **Where:** your LinearB API only (`public-api.linearb.io`, or `LINEARB_API_URL`). It never slows or blocks a turn.
+- **Where:** your LinearB API only (`public-api.linearb.io`, or `LINEARB_API_URL`). It never blocks a turn. Kiro's turn-end hook waits for the send, at most 5 seconds.
 - **Off:** `export LINEARB_TELEMETRY=0`.
 
 Every field: [telemetry reference](../../docs/agentic-advisor/telemetry.md#effort-events-on-by-default).
@@ -115,7 +115,7 @@ With coding telemetry on (the [org setting](#org-settings), or `"LINEARB_AGENTIC
 
 Counts only: never file paths, code, diffs or prompts. Every field: [telemetry reference](../../docs/agentic-advisor/telemetry.md#coding-activity-coding-telemetry-on).
 
-**Kiro** also sends these counts, plus each turn's credits, to LinearB's collector `https://otlp.linearb.io/v1/metrics` (`LINEARB_OTLP_URL` for a regional host). That needs an Agentic Advisor key (`lb_agentic_…`); a general token sends custom metrics only. A failed send is retried on the next turn of the same UTC day.
+**Kiro** also sends edited lines, edits, commits, PRs, turns, active time, tool calls, skill and MCP server names, files by extension, grades and each turn's credits to LinearB's collector `https://otlp.linearb.io/v1/metrics` (`LINEARB_OTLP_URL` for a regional host). That needs an Agentic Advisor key (`lb_agentic_…`); a general token sends custom metrics only. A failed send is retried on the next turn of the same UTC day.
 
 ## Requirements
 

@@ -20,7 +20,7 @@ Fields on both events:
 | field | value |
 | --- | --- |
 | `entity.contributor_email` | your `git config user.email`, or — if that's unset — the email of the Claude Code account you're signed in with (`~/.claude.json`); resolves to a contributor |
-| `tags.identity_source` | where that email came from: `git`, `claude_account`, or `none` |
+| `tags.identity_source` | where that email came from: `git`, `claude_account`, `kiro_account` (Kiro's signed-in account, from `kiro-cli whoami`, which Kiro tries before git), or `none` |
 | `entity.repo_url` | your git remote → resolves to a repository |
 | `tags.effort_level`, `tags.repo` | the verdict's level (`LOW`/`MEDIUM`/`HIGH`) and repo name |
 | `tags.branch`, `tags.ticket` | current git branch (join key to the PR later opened from it) and a Jira-style key parsed from it |
