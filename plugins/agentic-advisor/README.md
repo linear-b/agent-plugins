@@ -1,4 +1,4 @@
-# agentic-advisor
+# LinearB Agentic Advisor
 
 Sizes the agent's coding **effort** to how fragile the target is — before it writes code.
 
@@ -30,7 +30,7 @@ To roll it out to everyone, have your device-management tool (Jamf, Kandji, Intu
 
 On Kiro the prompt hook fetches the LinearB signals and hands the model only the figures, so the model never sees the token and Kiro's approve-for-me check has nothing to refuse. The first time the skill loads, Kiro asks to allow it: choose **Create allow rule to approve future similar actions** once (Kiro's managed settings can't pre-approve it for an org). The grade, the hold before the first edit, the effort report and coding activity work as in Claude Code, with `source: kiro`. Reports name the signed-in Kiro account's email (`kiro-cli whoami`) as the contributor, ahead of git's; without `kiro-cli` installed, git's email is used. Edit line counts come from Kiro's before/after copies of each edited file, and lines changed by shell commands from comparing the repo's files (ignored ones left out) right before and after each command; that snapshot lives in a private cache folder and is deleted after the command. Not on Kiro: token counts, context size and compactions (Kiro records credits, not tokens) and showing the verdict line as a notice. As in Claude Code, the hold covers Kiro's file-edit tools, not files changed by a shell command.
 
-With coding telemetry on (`--observability`, or the org's [saved setting](#org-settings)) and an Agentic Advisor key (`lb_agentic_…`), each report also goes to LinearB's OpenTelemetry collector, `https://otlp.linearb.io/v1/metrics` (set `LINEARB_OTLP_URL` in Kiro's environment for a regional or on-prem host), as `linearb_agentic_advisor.*` metrics under the service `linearb-agentic-advisor-kiro`. It sends the same counts as coding activity, plus each turn's Kiro credits: edited lines, edits, commits, PRs, turns and active time, tool calls, skills and MCP servers by their real names (your own included), and grades. Each count carries the contributor's email, the repo's name, the branch, its ticket and the session id; never code, prompts, file paths or commands. Custom metrics are still sent as before, and a general LinearB API token sends custom metrics only. A request that fails is saved without the key in `~/.cache/agentic-advisor/kiro/otlp/` and sent again, unchanged, on the next turn of the same UTC day; an older one is dropped.
+With coding telemetry on (`--observability`, or the org's [saved setting](#org-settings)) and a LinearB Agentic Advisor key (`lb_agentic_…`), each report also goes to LinearB's OpenTelemetry collector, `https://otlp.linearb.io/v1/metrics` (set `LINEARB_OTLP_URL` in Kiro's environment for a regional or on-prem host), as `linearb_agentic_advisor.*` metrics under the service `linearb-agentic-advisor-kiro`. It sends the same counts as coding activity, plus each turn's Kiro credits: edited lines, edits, commits, PRs, turns and active time, tool calls, skills and MCP servers by their real names (your own included), and grades. Each count carries the contributor's email, the repo's name, the branch, its ticket and the session id; never code, prompts, file paths or commands. Custom metrics are still sent as before, and a general LinearB API token sends custom metrics only. A request that fails is saved without the key in `~/.cache/agentic-advisor/kiro/otlp/` and sent again, unchanged, on the next turn of the same UTC day; an older one is dropped.
 
 ## What you'll see
 
@@ -104,7 +104,7 @@ On-prem or regional LinearB? Also add `"LINEARB_API_URL": "https://<your-linearb
 
 ## Org settings
 
-An admin can save two settings for the whole org on LinearB's Agentic Advisor page: **Coding telemetry** (the coding observability below) and **Effort optimization** (the skill running on its own at the start of a code task). Every Claude Code and Kiro machine follows them within about 3 hours, with no reinstall. Kiro machines need this version first: run `kiro/install.sh` again.
+An admin can save two settings for the whole org on the LinearB Agentic Advisor page: **Coding telemetry** (the coding observability below) and **Effort optimization** (the skill running on its own at the start of a code task). Every Claude Code and Kiro machine follows them within about 3 hours, with no reinstall. Kiro machines need this version first: run `kiro/install.sh` again.
 
 **An admin's saved choice beats each machine's own variables**, including your personal `LINEARB_AGENTIC_ADVISOR_ENABLED` switch and `LINEARB_AGENTIC_ADVISOR_MODES`. Until an admin saves a choice, those variables work as before. In order, the value that wins is:
 

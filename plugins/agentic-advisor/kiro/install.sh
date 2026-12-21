@@ -28,14 +28,14 @@ done
 if [ -n "$uninstall" ]; then
   rm -rf "$dest" "$skill" "${XDG_CACHE_HOME:-$HOME/.cache}/agentic-advisor/kiro"   # the rebuilt session copies
   rm -f "$hooks"
-  echo "Removed Agentic Advisor from $kiro."
+  echo "Removed LinearB Agentic Advisor from $kiro."
   exit 0
 fi
 
 for cmd in jq git curl python3; do
-  command -v "$cmd" >/dev/null 2>&1 || { echo "Agentic Advisor needs '$cmd' on PATH." >&2; exit 1; }
+  command -v "$cmd" >/dev/null 2>&1 || { echo "LinearB Agentic Advisor needs '$cmd' on PATH." >&2; exit 1; }
 done
-python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' || { echo "Agentic Advisor needs Python 3.9 or newer (python3 on PATH)." >&2; exit 1; }
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' || { echo "LinearB Agentic Advisor needs Python 3.9 or newer (python3 on PATH)." >&2; exit 1; }
 
 # The token comes from the environment or a hidden prompt, never the command line (process lists, history).
 token=""
@@ -108,7 +108,7 @@ jq -n --arg t "$run trigger" --arg r "$run report" '{version: "v1", hooks: [
 mv "$hooks.new" "$hooks"
 
 version="$(jq -r '.version // "?"' "$dest/.claude-plugin/plugin.json")"
-echo "Installed Agentic Advisor $version for Kiro (CLI and IDE) in $kiro."
+echo "Installed LinearB Agentic Advisor $version for Kiro (CLI and IDE) in $kiro."
 [ -f "$dest/kiro/modes" ] && echo "Coding observability is on."
 [ -n "$token" ] && echo "LinearB API token saved."
 [ -f "$dest/kiro/token" ] || [ -n "${LINEARB_API_TOKEN:-}" ] \

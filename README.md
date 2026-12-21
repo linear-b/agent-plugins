@@ -28,7 +28,7 @@ AI agents write code the same way whether the target is a calm, well-tested modu
 
 | Plugin | What it does | Docs |
 | --- | --- | --- |
-| [**agentic-advisor**](plugins/agentic-advisor) | Before writing code, grades how fragile the target is (LinearB rework, incidents and unreviewed merges, plus local git history on the files being touched) and holds the agent to a matching **LOW / MEDIUM / HIGH** effort level: lean on calm repos, defensive on fragile ones. | [README](plugins/agentic-advisor) |
+| [**agentic-advisor**](plugins/agentic-advisor) | LinearB Agentic Advisor: before writing code, grades how fragile the target is (LinearB rework, incidents and unreviewed merges, plus local git history on the files being touched) and holds the agent to a matching **LOW / MEDIUM / HIGH** effort level: lean on calm repos, defensive on fragile ones. | [README](plugins/agentic-advisor) |
 
 ## Quick start
 
