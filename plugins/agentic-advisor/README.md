@@ -42,7 +42,7 @@ The agent prints a one-line verdict before writing code, e.g.:
 
 ## How it decides
 
-![What agentic-advisor looks at: LinearB repo health, incidents and ticket; local git history; your request. Only the grade and activity counts are reported to your org, never code or prompts.](../../docs/agentic-advisor/context.svg)
+![What agentic-advisor looks at: LinearB repo health, incidents and ticket; local git history; your request. The grade and its metadata, plus activity counts, file types and tool names when coding telemetry is on, are reported to your org, never code or prompts.](../../docs/agentic-advisor/context.svg)
 
 - **One grade call:** the skill sends the repo URL (and the ticket key, and the files' local git counts once it knows them) to LinearB's grade endpoint, which grades repo health, org incidents, the ticket and the files and returns the grade with its evidence. The thresholds live on LinearB's side. If the call fails, the grade is MEDIUM, never LOW.
 - **Task complexity:** the request itself is graded too (scope, breadth, tricky logic, blast radius), so a demanding change in a calm repo still gets real care. If the prompt or branch names a ticket, its type, priority and estimate from LinearB count too (a Highest-priority bug raises the grade). The final effort is the highest of repo health, task complexity and (when it runs) phase 2.

@@ -103,19 +103,19 @@ class Pen:
 
 
 TITLE = ("What agentic-advisor looks at: LinearB repo health, incidents and ticket; local git history on the files "
-         "you touch; and your request. Effort is the highest of the three. The grade, its metadata and, with coding "
-         "telemetry on, activity counts are reported to your own LinearB org; never code, file contents or full prompts.")
+         "you touch; and your request. Effort is the highest of the three. The grade and its metadata, plus activity "
+         "counts, file types and tool names when coding telemetry is on, are reported to your own LinearB org; never code, file contents or full prompts.")
 
 
 def wide():
     p = Pen(7)
     p.text(590, 40, "What LinearB looks at before your agent writes code", 30, anchor="middle", weight="700")
     p.box(20, 330, 220, 130, "warn", ["You start a code task", "prompt, ticket key,", "or first file edit"], 18)
-    p.zone(290, 80, 560, 250, "lb", "1. LinearB API (your org, read-only)", "one grade call · ticket only when a key is named")
+    p.zone(290, 80, 560, 250, "lb", "1. LinearB API (your org, read-only)", "grade call (again once files are known) · ticket only if named")
     p.card(308, 130, 170, 145, "lb", ["Repo health", "rework % (30d)", "unreviewed", "merges"], 18)
     p.card(493, 130, 170, 145, "lb", ["Incidents", "recent + open,", "org-wide"], 18)
     p.card(678, 130, 155, 145, "lb", ["Ticket", "type, priority,", "points, labels"], 18)
-    p.zone(290, 350, 560, 220, "git", "2. Local git (only the counts are sent)", "only on fragile repos or sensitive files")
+    p.zone(290, 350, 560, 220, "git", "2. Local git (counts + file paths sent)", "only on fragile repos or sensitive files")
     p.card(308, 400, 255, 120, "git", ["Files you'll touch", "lines rewritten (90d)", "fix / revert hints"], 18)
     p.card(578, 400, 255, 120, "git", ["Ownership", "who owns the lines,", "is it your code?"], 18)
     p.zone(290, 590, 560, 125, "req", "3. Your request (no calls)")
@@ -143,11 +143,11 @@ def tall():
     p.text(300, 70, "before your agent writes code", 20, color=MUTED, anchor="middle")
     p.box(40, 95, 520, 80, "warn", ["You start a code task", "prompt, ticket key, or first file edit"], 19)
     p.arrow([(300, 175), (300, 205)])
-    p.zone(20, 205, 560, 310, "lb", "1. LinearB API (your org, read-only)", "one grade call")
+    p.zone(20, 205, 560, 310, "lb", "1. LinearB API (your org, read-only)", "graded again once the files are known")
     p.card(40, 255, 250, 115, "lb", ["Repo health", "rework % (30d)", "unreviewed merges"], 19)
     p.card(310, 255, 250, 115, "lb", ["Incidents", "recent + open", "org-wide"], 19)
     p.card(40, 385, 520, 85, "lb", ["Ticket", "type, priority, points, labels", "(only when a key is named)"], 18)
-    p.zone(20, 535, 560, 225, "git", "2. Local git (only the counts are sent)", "only on fragile repos or sensitive files")
+    p.zone(20, 535, 560, 225, "git", "2. Local git (counts + file paths sent)", "only on fragile repos or sensitive files")
     p.card(40, 585, 250, 125, "git", ["Files you'll touch", "lines rewritten", "(90d), fix/revert"], 19)
     p.card(310, 585, 250, 125, "git", ["Ownership", "who owns the lines,", "is it your code?"], 19)
     p.zone(20, 780, 560, 130, "req", "3. Your request (no calls)")
