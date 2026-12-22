@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.svg">
-    <img src="docs/banner-light.svg" alt="LinearB Agent Plugins: engineering context from LinearB, right inside your AI coding agent" width="100%">
+    <img src="docs/banner-light.svg" alt="LinearB Agent Plugins: engineering context from LinearB, right inside your AI coding agent. Effort advice and AI usage for Claude Code and Kiro" width="100%">
   </picture>
 </p>
 
@@ -24,11 +24,13 @@
 
 AI agents write code the same way whether the target is a calm, well-tested module or a file that's been rewritten five times this quarter. These plugins give the agent the context a senior engineer would have: how healthy the repo is, how fragile the files are, and how much care the change deserves.
 
+They also show you how your team works with AI agents. Each effort decision lands in your own LinearB org, and with coding observability on, so do the tools, skills and MCP servers the agent used and how much code it wrote. Works in Claude Code and Kiro.
+
 ## Plugins
 
 | Plugin | What it does | Docs |
 | --- | --- | --- |
-| [**agentic-advisor**](plugins/agentic-advisor) | LinearB Agentic Advisor: before writing code, grades how fragile the target is (LinearB rework, incidents and unreviewed merges, plus local git history on the files being touched) and holds the agent to a matching **LOW / MEDIUM / HIGH** effort level: lean on calm repos, defensive on fragile ones. | [README](plugins/agentic-advisor) |
+| [**agentic-advisor**](plugins/agentic-advisor) | LinearB Agentic Advisor, for Claude Code and Kiro. **Effort:** before writing code, grades how fragile the target is (LinearB rework, incidents and unreviewed merges, plus local git history on the files being touched) and holds the agent to a matching **LOW / MEDIUM / HIGH** effort level: lean on calm repos, defensive on fragile ones. **Usage:** reports each decision to your LinearB org, plus tools, skills, MCP servers and AI coding activity when coding observability is on. | [README](plugins/agentic-advisor) |
 
 ## Quick start
 

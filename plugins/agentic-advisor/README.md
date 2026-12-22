@@ -5,6 +5,7 @@ Sizes your coding agent's **effort** to how fragile the code is, before it write
 - At the start of a code task it grades the repo from LinearB (rework, unreviewed merges, incidents, the ticket) and local git history on the files you touch.
 - It prints one verdict line, **Reduced**, **Kept** or **Raised** effort, and holds the agent to it: lean on calm repos, careful on fragile ones.
 - It never blocks. Without LinearB data it works at MEDIUM.
+- It reports to your own LinearB org how your team uses AI agents: each effort decision and, with [coding observability](#coding-observability-opt-in-off-by-default) on, the tools, skills and MCP servers used and AI coding activity. Works in Claude Code and Kiro.
 
 **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 
