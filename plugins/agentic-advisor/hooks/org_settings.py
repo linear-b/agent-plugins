@@ -105,6 +105,7 @@ def _fetch(key, mark):
         # A refused key or a server without the route won't change soon; anything else is tried again sooner.
         _stamp(mark, MAX_AGE_S if code in ("401", "403", "404") else RETRY_S)
         why = "unreadable answer" if code == "200" else f"HTTP {code or 'none'}"
+        hooklib.note("settings", "unreadable" if code == "200" else f"http_{code or '000'}")
         return log(f"settings: refresh failed ({why}), kept the saved copy")
     if _read("scope") != _scope(key):  # another org's choices don't carry over
         for file in FILES.values():

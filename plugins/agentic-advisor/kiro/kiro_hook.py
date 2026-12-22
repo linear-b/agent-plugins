@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 
+os.environ.setdefault("AGENTIC_ADVISOR_SOURCE", "kiro")  # before hooklib reads it: this process's failures are Kiro's
 HERE = os.path.dirname(os.path.realpath(__file__))
 HOOKS = os.path.join(HERE, "..", "hooks")
 sys.path.insert(0, HOOKS)
@@ -135,6 +136,7 @@ class Adapter:
                 done = kiro_transcript.main(["", self.session.source, self.session.copy, *patches]) == 0
             except Exception as e:  # the hooks still run, they let the work through without a transcript
                 done = hooklib.log(f"kiro: error: {type(e).__name__}, could not read the session")
+                hooklib.note("kiro_session", type(e).__name__)
             if done:
                 payload["transcript_path"] = self.session.copy
         if self.tool:
@@ -175,6 +177,7 @@ class Adapter:
                 self.send_otlp(key, sent)
         except Exception as e:  # the session's cleanup below must still run
             hooklib.log(f"otlp: error: {type(e).__name__}, nothing sent")
+            hooklib.note("otlp", type(e).__name__)
         finally:
             if lock:
                 lock.close()
@@ -182,6 +185,8 @@ class Adapter:
         if self.event == HookEvent.SESSION_END and self.session.id:
             self.session.remove(".*")
         self.remove_old()
+        self.env.pop("AGENTIC_ADVISOR_OTLP_EVENTS", None)
+        self.hook("health")  # last: it reports this turn's failures too
 
     def otlp_lock(self):
         path = self.session.file(".otlp.lock")

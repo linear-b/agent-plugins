@@ -22,6 +22,7 @@ SKILL_FILE = os.path.join(PLUGIN, "skills", "agentic-advisor", "SKILL.md")
 SOURCE = os.environ.get("AGENTIC_ADVISOR_SOURCE") or "claude-code"  # the Kiro adapter sets "kiro"
 TICKET = re.compile(r"[A-Z][A-Z0-9]+-[0-9]+")
 MAX_LOG = 1024 * 1024
+MAX_NOTES = 64 * 1024  # failures queued while none can be sent
 
 
 class HookEvent(str, Enum):  # not StrEnum: macOS ships Python 3.9
@@ -131,6 +132,24 @@ def log(message):
         pass
 
 
+def note(stage, reason):
+    """Queues a failure for health.py to report at the turn's end. A stage and a code only, never server text."""
+    folder = "" if is_off("LINEARB_TELEMETRY") else state_dir()
+    path = os.path.join(folder, f"health.{SOURCE}.errors") if folder else ""
+    try:
+        if not path or (os.path.lexists(path) and (not is_own_file(path) or os.path.getsize(path) > MAX_NOTES)):
+            return
+        with open(path, "a", encoding="utf-8") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)  # health.py reads and empties it under this lock
+            f.write(f"{_code(stage)} {_code(reason)}\n")
+    except OSError:
+        pass
+
+
+def _code(text):
+    return re.sub(r"[^A-Za-z0-9_.:@-]", "_", str(text))[:80] or "unknown"
+
+
 def run(hook):
     """Runs a hook's main. A crash is logged by type and place only, and never reaches the session."""
     os.umask(0o077)
@@ -142,6 +161,7 @@ def run(hook):
             at = at.tb_next
         place = f"{os.path.basename(at.tb_frame.f_code.co_filename)}:{at.tb_lineno}"
         log(f"error: {type(e).__name__} at {place}")
+        note("crash", f"{type(e).__name__}@{place}")
 
 
 def in_holdout(session_id):

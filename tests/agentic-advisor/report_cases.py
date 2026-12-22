@@ -520,6 +520,8 @@ def test_a_failed_grade_call_is_reported_as_unavailable(box):
     [event] = contexts(box, assistant(2, use("g1", "Bash", command=CALL)), answer(3, "g1", error, is_error=True))
     assert {"status": "unavailable", "error": "http_401"}.items() <= event["tags"].items()
     assert "grade" not in event["tags"] and "evidence" not in event["tags"]
+    queued = box["tmp"] / "cache" / "agentic-advisor" / "health.claude-code.errors"
+    assert queued.read_text() == "grade http_401\n"  # for the health report
 
 
 @pytest.mark.parametrize(

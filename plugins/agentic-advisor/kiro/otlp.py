@@ -17,7 +17,7 @@ import uuid
 
 import hooklib
 import org_settings
-from hooklib import TICKET, as_dict, git, log
+from hooklib import TICKET, as_dict, git, log, note
 
 URL = (os.environ.get("LINEARB_OTLP_URL") or "https://otlp.linearb.io").rstrip("/") + "/v1/metrics"
 KEY_PREFIX = "lb_agentic_"
@@ -229,6 +229,8 @@ def flush(found, key, folder, version=""):
             break
         outcome, retry = _post(path, key, min(5, left))
         log(f"otlp: {os.path.basename(path)} -> {outcome}{', kept to resend' if retry else ''}")
+        if not outcome.startswith("HTTP 2"):
+            note("otlp", _reason(outcome))
         if retry:
             break  # the collector or the network is down: the others wait too
         _remove(path)
@@ -257,6 +259,12 @@ def _remove(path):
         os.unlink(path)
     except OSError:
         pass  # another session's report sent it first
+
+
+def _reason(outcome):
+    """"HTTP 404" -> http_404, "curl exit 28 (...)" -> curl_28, "error: TimeoutExpired" -> TimeoutExpired."""
+    words = outcome.split(" ")
+    return f"http_{words[1]}" if words[0] == "HTTP" else f"curl_{words[2]}" if words[0] == "curl" else words[-1]
 
 
 def _post(path, key, timeout):

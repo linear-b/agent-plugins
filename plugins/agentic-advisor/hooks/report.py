@@ -164,6 +164,8 @@ class Report:
             )
             tags = {**{k: v for k, v in item.items() if k not in ("id", "ts")}, "turn": str(item["turn"])}
             self.add(label, metric, 1, tags, item["ts"])
+            if metric is Metric.ADVISOR_CONTEXT and item.get("status") == "unavailable" and hooklib.SOURCE != "kiro":
+                hooklib.note("grade", item.get("error"))  # Kiro's hook made the call and noted it already
 
     def decisions(self, verdicts):
         for line, fact in verdicts.items():

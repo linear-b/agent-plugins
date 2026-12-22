@@ -17,7 +17,7 @@ import uuid
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
 from events import API_URL  # noqa: E402
-from hooklib import TICKET, git, remote_url, token  # noqa: E402
+from hooklib import TICKET, git, note, remote_url, token  # noqa: E402
 from skill_facts import CURL_ERROR, received  # noqa: E402
 
 GIT_FACTS = os.path.join(HERE, "..", "skills", "agentic-advisor", "git_facts.py")
@@ -78,6 +78,7 @@ def fetch(cwd, prompt="", file="", ticket="", decision_id=""):
     answer, error = _grade(body, key)
     call = {"id": str(uuid.uuid4()), "ts": int(time.time() * 1000)}
     if answer is None:
+        note("grade", error)
         call.update(status="unavailable", repo="", decision_id="", error=error)
         if error in ("http_401", "http_403"):
             why = "the token was refused (HTTP 401/403) — tell the user to refresh it"

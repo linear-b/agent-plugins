@@ -822,6 +822,7 @@ teardown
 
 setup
 LINEARB_API_TOKEN=saved-token "$PLUGIN/kiro/install.sh" --token >/dev/null
+: > "$T/headers"   # install.sh's own health event, sent with the token it saved
 export LINEARB_API_TOKEN=env-token
 ADAPTER_SAVED="$ADAPTER"; ADAPTER="$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh"
 add_skill; add_say "$LOW"
@@ -1147,6 +1148,22 @@ unset LINEARB_AGENTIC_ADVISOR_MODES
 otlp_turn 0.5; export LINEARB_API_TOKEN="$OTLP_KEY"; run report Stop
 check "otel: off without coding telemetry" test "$(nfiles "$T/otlp")" = 0
 unset AT LINEARB_OTLP_URL
+teardown
+
+setup
+unset LINEARB_API_TOKEN
+LINEARB_API_TOKEN=saved-token "$PLUGIN/kiro/install.sh" --token >/dev/null
+health_installed() { events_of health | jq -e 'length == 2 and (map(.tags.kind) | sort) == ["heartbeat", "install"]
+  and all(.source == "kiro" and .tags.from_version == null and .value == 1)' >/dev/null && grep -q 'saved-token' "$T/headers"; }
+check "health: install.sh tells LinearB at once, with the token it saved" health_installed
+ADAPTER_SAVED="$ADAPTER"; ADAPTER="$KIRO_HOME/agentic-advisor/kiro/kiro-hook.sh"
+printf 'grade http_503\ngrade http_503\n' > "$XDG_CACHE_HOME/agentic-advisor/health.kiro.errors"
+add_skill; add_say "$LOW"
+run report Stop
+failed_turn() { events_of health | jq -e 'map(select(.tags.stage == "grade"))
+  | length == 1 and .[0].tags.reason == "http_503" and .[0].value == 2 and .[0].source == "kiro"' >/dev/null; }
+check "health: the turn's report sends its failures once, counted, as Kiro's" failed_turn
+ADAPTER="$ADAPTER_SAVED"
 teardown
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

@@ -9,7 +9,7 @@ import tempfile
 import uuid
 from enum import Enum
 
-from hooklib import SOURCE, TICKET, is_off, log, state_dir, token, version
+from hooklib import SOURCE, TICKET, is_off, log, note, state_dir, token, version
 
 API_URL = (os.environ.get("LINEARB_API_URL") or "https://public-api.linearb.io").rstrip("/")
 EMAIL = re.compile(r"[\w.%+-]+@[\w.-]+\.[A-Za-z]{2,}")
@@ -23,6 +23,7 @@ class Metric(str, Enum):
     ACTIVITY = "agentic_advisor.coding_activity"
     TURN = "agentic_advisor.turn"
     TOOL_USAGE = "agentic_advisor.tool_usage"
+    HEALTH = "agentic_advisor.health"
 
 
 def can_report(who=""):
@@ -107,9 +108,18 @@ def _post_all(events, hook_event):
     def post(event):
         label, payload = event
         try:
-            log(f"{hook_event}: sent {label} -> {_post(payload)}")
+            outcome = _post(payload)
+            log(f"{hook_event}: sent {label} -> {outcome}")
         except Exception as e:  # nothing else would report it: this process has no output
+            outcome = f"error: {type(e).__name__}"
             log(f"{hook_event}: error: {type(e).__name__}, could not send {label}")
+            note("send", type(e).__name__)
+        code = outcome.split(" ")[1]
+        may_pass = not code.isdigit() or code in ("000", "408", "429") or code[:1] == "5"  # no answer, busy, 5xx
+        if payload.get("metric_name") == Metric.HEALTH and may_pass:
+            from health import requeue  # only here: other events aren't sent again
+
+            requeue(payload)
 
     with ThreadPoolExecutor(SENDERS) as pool:
         list(pool.map(post, events))
@@ -127,8 +137,10 @@ def _post(payload):
     why = ""
     if out.returncode:
         why = f" (curl exit {out.returncode}: {_redact(out.stderr)[:200]})"
+        note("send", f"curl_{out.returncode}")
     elif code.isdigit() and int(code) >= 400:
         why = f" (response: {_redact(body)[:300]})"
+        note("send", f"http_{code}")
     return f"HTTP {code or 'none'} to {API_URL}{why}"
 
 
