@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.17.0] - 2026-12-22
+
+### Added
+
+- Kiro: `install.sh --always-allow` adds allow rules for the skill and its own commands to `~/.kiro/settings/permissions.yaml`, so Kiro stops asking in every repo; `--uninstall` removes them and leaves the developer's other rules as they were.
+
+### Changed
+
+- Kiro's copy of the skill runs its scripts by absolute path, unquoted, and without saving their output to a variable, the only form a Kiro allow rule matches. Its first call is now `skill-state.sh`.
+
 ## [1.16.0] - 2026-12-22
 
 ### Added

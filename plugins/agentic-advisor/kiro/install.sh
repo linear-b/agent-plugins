@@ -5,6 +5,7 @@
 #   install.sh                  install or update
 #   install.sh --observability  also report coding activity (lines, edits, turns) from every session
 #   install.sh --token          save the LinearB API token for Kiro: $LINEARB_API_TOKEN, else asked for
+#   install.sh --always-allow   let the skill's own commands run without asking (rules in ~/.kiro/settings/permissions.yaml)
 #   install.sh --uninstall      remove everything it installed
 # Flags combine, e.g. `install.sh --observability --token`.
 set -euo pipefail
@@ -14,14 +15,16 @@ kiro="${KIRO_HOME:-${HOME:?}/.kiro}"
 dest="$kiro/agentic-advisor"
 skill="$kiro/skills/agentic-advisor"
 hooks="$kiro/hooks/agentic-advisor.json"
+permissions="$kiro/settings/permissions.yaml"
 
-observability=""; save_token=""; uninstall=""
+observability=""; save_token=""; uninstall=""; always_allow=""
 for arg in "$@"; do
   case "$arg" in
     --observability) observability=1 ;;
     --token) save_token=1 ;;
     --uninstall) uninstall=1 ;;
-    *) echo "Unknown option (use --observability, --token or --uninstall)" >&2; exit 1 ;;   # never echo it: may be a token
+    --always-allow) always_allow=1 ;;
+    *) echo "Unknown option (use --observability, --token, --always-allow or --uninstall)" >&2; exit 1 ;;   # never echo it: may be a token
   esac
 done
 
@@ -29,6 +32,7 @@ if [ -n "$uninstall" ]; then
   cache="${XDG_CACHE_HOME:-$HOME/.cache}/agentic-advisor"
   rm -rf "$dest" "$skill" "$cache/kiro" "$cache"/health.kiro.*   # the rebuilt session copies, the health state
   rm -f "$hooks"
+  python3 -EsB "$src/kiro/permissions.py" remove "$permissions" 2>/dev/null || true   # only our block
   echo "Removed LinearB Agentic Advisor from $kiro."
   exit 0
 fi
@@ -66,7 +70,7 @@ mv "$dest.new" "$dest"
 
 rm -rf "$skill"
 # The command users already approved in Kiro runs git-facts.sh: keep that name in its copies.
-cp "$dest/kiro/git-facts.sh" "$dest/skills/agentic-advisor/"
+cp "$dest/kiro/git-facts.sh" "$dest/kiro/skill-state.sh" "$dest/skills/agentic-advisor/"
 cp -R "$dest/skills/agentic-advisor" "$skill"
 # Kiro's copy of the skill takes its LinearB figures from the prompt hook (signals.py), which holds the token:
 # Kiro's approve-for-me check refuses a skill that calls an API with one. Claude Code's copy is unchanged.
@@ -90,6 +94,24 @@ awk -v ins="$dest/kiro/skill-signals.md" '
     print
   }
 ' "$dest/skills/agentic-advisor/SKILL.md" > "$skill/SKILL.md"
+# Its scripts by absolute path, unquoted: the only form a Kiro allow rule matches (a quoted path or `x="$(…)"` never does).
+python3 -EsB - "$skill/SKILL.md" "$skill" <<'PY'
+import sys
+path, skill = sys.argv[1], sys.argv[2]
+spaced = any(c.isspace() for c in skill)  # such a path stays quoted: it runs, but Kiro asks for it
+run, quote = (f'bash "{skill}', '"') if spaced else (f"bash {skill}", "")
+text = open(path).read()
+for old, new in (
+    ('printf \'enabled=%s org=%s effort=%s\\n\' "${LINEARB_AGENTIC_ADVISOR_ENABLED:-}" "$(cat "${XDG_CACHE_HOME:-$HOME/.cache}'
+     '/agentic-advisor/org/effort-optimization" 2>/dev/null)" "${CLAUDE_EFFORT:-}"', f"{run}/skill-state.sh{quote}"),
+    ('facts="$(bash "<skill base directory>/git-facts.sh" "<cwd>" <paths relative to the repo root>)"',
+     f'{run}/git-facts.sh{quote} "<cwd>" <paths relative to the repo root>'),
+    ("`$facts`", "its output"),
+    ("Your first Bash call starts with `", "Your first shell call is this command, alone (an allow rule covers it only on its own): `"),
+):
+    text = text.replace(old, new)
+open(path, "w").write(text)
+PY
 # The hook's nudge names the bundled copy: make it Kiro's too, so no copy that calls the API is left.
 cp "$skill/SKILL.md" "$dest/skills/agentic-advisor/SKILL.md"
 
@@ -117,10 +139,15 @@ if [ -n "$key" ]; then
     python3 -EsB "$dest/hooks/health.py" --install </dev/null >/dev/null 2>&1 || true
 fi
 
+if [ -n "$always_allow" ]; then
+  python3 -EsB "$dest/kiro/permissions.py" add "$permissions" "$skill"
+fi
+
 version="$(jq -r '.version // "?"' "$dest/.claude-plugin/plugin.json")"
 echo "Installed LinearB Agentic Advisor $version for Kiro (CLI and IDE) in $kiro."
 [ -f "$dest/kiro/modes" ] && echo "Coding observability is on."
 [ -n "$token" ] && echo "LinearB API token saved."
+[ -n "$always_allow" ] && echo "Kiro runs the skill and its commands without asking (rules added to $permissions)."
 [ -f "$dest/kiro/token" ] || [ -n "${LINEARB_API_TOKEN:-}" ] \
   || echo "Next: run it again with --token, or export LINEARB_API_TOKEN in the shell you start Kiro from."
 echo "So the hooks load: start the CLI with the V3 engine (kiro-cli --v3); in the IDE, trust the folder and reopen its window."
