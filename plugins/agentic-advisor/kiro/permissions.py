@@ -27,12 +27,23 @@ def block(skill, indent):
 
 
 def without_block(lines):
-    """Our block cut out; unchanged when its end marker is missing (never guess where it ends)."""
-    if BEGIN not in (line.strip() for line in lines):
-        return lines
-    b = next(i for i, line in enumerate(lines) if line.strip() == BEGIN)
-    e = next((i for i in range(b + 1, len(lines)) if lines[i].strip() == END), None)
-    return lines if e is None else lines[:b] + lines[e + 1:]
+    """Our rules cut out: between our markers, else (Kiro may drop comments on save) by their exact lines."""
+    stripped = [line.strip() for line in lines]
+    if BEGIN in stripped:
+        b = stripped.index(BEGIN)
+        e = next((i for i in range(b + 1, len(lines)) if stripped[i] == END), None)
+        if e is not None:
+            return lines[:b] + lines[e + 1:]
+    for i, line in enumerate(stripped):  # markers gone: our 10 rule lines, any skill path, still in a row
+        if line == "- capability: skill" and stripped[i + 3:i + 5] == ["- agentic-advisor", "- capability: shell"] \
+                and stripped[i + 8:i + 9] and stripped[i + 8].endswith("/skill-state.sh'"):
+            return lines[:i] + lines[i + 10:]
+    return lines
+
+
+def _item(line):
+    s = line.lstrip()
+    return s == "-" or s.startswith("- ")
 
 
 def _rules_line(lines):
@@ -40,6 +51,8 @@ def _rules_line(lines):
     for i, line in enumerate(lines):
         key = line.split("#")[0].rstrip()
         if key in ("rules:", "rules: []"):
+            if key == "rules:" and _first_item(lines, i).lstrip().startswith("["):
+                raise ValueError("rules is a flow list")
             return i
         if key.lstrip("\"'").startswith("rules") and not line[:1].isspace():
             raise ValueError("rules isn't a block list")
@@ -53,16 +66,17 @@ def _first_item(lines, i):
 def add(lines, skill):
     i = _rules_line(lines)
     if i is None:
-        return ["rules:", *block(skill, 2), *lines]
+        at = next((n + 1 for n, line in enumerate(lines) if line.strip() == "---"), 0)  # inside the document
+        return [*lines[:at], "rules:", *block(skill, 2), *lines[at:]]
     after = _first_item(lines, i)
-    indent = len(after) - len(after.lstrip()) if after.lstrip().startswith("- ") else 2  # the list's own indent
+    indent = len(after) - len(after.lstrip()) if _item(after) else 2  # the list's own indent
     return [*lines[:i], "rules:", *block(skill, indent), *lines[i + 1:]]
 
 
 def remove(lines):
     lines = without_block(lines)
     i = _rules_line(lines)
-    if i is not None and lines[i].split("#")[0].rstrip() == "rules:" and not _first_item(lines, i).lstrip().startswith("- "):
+    if i is not None and lines[i].split("#")[0].rstrip() == "rules:" and not _item(_first_item(lines, i)):
         lines[i] = "rules: []"  # we were the only rules
     return lines
 
@@ -76,8 +90,8 @@ def main(argv):
         if action == "remove":
             return 0
         lines = []
-    if action == "remove" and BEGIN not in (line.strip() for line in lines):
-        return 0  # never opted in: leave the file as it is
+    if action == "remove" and without_block(lines) == lines:
+        return 0  # none of ours: leave the file as it is
     try:
         lines = add(without_block(lines), argv[3]) if action == "add" else remove(lines)
     except ValueError:

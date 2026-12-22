@@ -30,9 +30,10 @@ done
 
 if [ -n "$uninstall" ]; then
   cache="${XDG_CACHE_HOME:-$HOME/.cache}/agentic-advisor"
+  python3 -EsB "$src/kiro/permissions.py" remove "$permissions" \
+    || echo "Couldn't remove the allow rules from $permissions; delete the agentic-advisor ones by hand." >&2   # before $dest goes: it may be $src
   rm -rf "$dest" "$skill" "$cache/kiro" "$cache"/health.kiro.*   # the rebuilt session copies, the health state
   rm -f "$hooks"
-  python3 -EsB "$src/kiro/permissions.py" remove "$permissions" 2>/dev/null || true   # only our block
   echo "Removed LinearB Agentic Advisor from $kiro."
   exit 0
 fi
@@ -98,8 +99,9 @@ awk -v ins="$dest/kiro/skill-signals.md" '
 python3 -EsB - "$skill/SKILL.md" "$skill" <<'PY'
 import sys
 path, skill = sys.argv[1], sys.argv[2]
-spaced = any(c.isspace() for c in skill)  # such a path stays quoted: it runs, but Kiro asks for it
-run, quote = (f'bash "{skill}', '"') if spaced else (f"bash {skill}", "")
+import re
+plain = re.fullmatch(r"[\w/.+@-]+", skill)  # any other path is quoted: it runs, but Kiro asks for it
+run, quote = (f"bash {skill}", "") if plain else ("bash '" + skill.replace("'", "'\\''"), "'")
 text = open(path).read()
 for old, new in (
     ('printf \'enabled=%s org=%s effort=%s\\n\' "${LINEARB_AGENTIC_ADVISOR_ENABLED:-}" "$(cat "${XDG_CACHE_HOME:-$HOME/.cache}'
@@ -141,7 +143,7 @@ fi
 
 if [ -n "$always_allow" ]; then
   case "$skill" in
-    *[[:space:]]*) echo "Kiro allow rules can't match a path with spaces ($skill); Kiro will keep asking." >&2; always_allow="" ;;
+    *[!A-Za-z0-9_/.+@-]*) echo "Kiro allow rules can't match this path ($skill); Kiro will keep asking." >&2; always_allow="" ;;
     *) python3 -EsB "$dest/kiro/permissions.py" add "$permissions" "$skill" \
          || { echo "Couldn't update $permissions; the skill still works, Kiro will ask." >&2; always_allow=""; } ;;
   esac

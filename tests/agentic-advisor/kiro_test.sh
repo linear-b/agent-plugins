@@ -1273,5 +1273,35 @@ linked() { [ -L "$PERMS" ] && grep -q 'skill-state.sh' "$T/real.yaml"; }
 check "always-allow: a symlinked file is written through its link" linked
 teardown
 
+setup
+PERMS="$KIRO_HOME/settings/permissions.yaml"
+"$PLUGIN/kiro/install.sh" --always-allow >/dev/null
+"$KIRO_HOME/agentic-advisor/kiro/install.sh" --uninstall >/dev/null 2>&1
+own_copy() { ! grep -q 'agentic-advisor' "$PERMS"; }
+check "always-allow: the installed copy's --uninstall removes the rules too" own_copy
+teardown
+
+setup
+PERMS="$KIRO_HOME/settings/permissions.yaml"
+"$PLUGIN/kiro/install.sh" --always-allow >/dev/null
+grep -v '#' "$PERMS" > "$T/p" && cat "$T/p" > "$PERMS"   # Kiro may drop comments when it saves
+"$PLUGIN/kiro/install.sh" --always-allow >/dev/null
+no_dup() { [ "$(grep -c 'capability: skill' "$PERMS")" = 1 ]; }
+check "always-allow: without our markers, a reinstall doesn't add a second copy" no_dup
+"$PLUGIN/kiro/install.sh" --uninstall >/dev/null
+gone() { ! grep -q 'agentic-advisor' "$PERMS"; }
+check "always-allow: and uninstall still finds and removes them" gone
+teardown
+
+setup
+export KIRO_HOME="$T/o'connor/.kiro"
+out="$("$PLUGIN/kiro/install.sh" --always-allow 2>&1)"
+quoted() {
+  grep -qF "bash '$T/o'\\''connor/.kiro/skills/agentic-advisor/skill-state.sh'" "$KIRO_HOME/skills/agentic-advisor/SKILL.md" \
+    && [ ! -e "$KIRO_HOME/settings/permissions.yaml" ] && grep -q "can't match this path" <<<"$out"
+}
+check "always-allow: a path with a quote is shell-quoted in the skill and gets no rules" quoted
+teardown
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
