@@ -43,9 +43,9 @@ Custom metric `agentic_advisor.health`, sent at the end of a turn (`Stop` or `Se
 
 | kind | when | `value` | tags |
 | --- | --- | --- | --- |
-| `install` | the first report of a new plugin version on this machine; Kiro's `install.sh` sends it at once | `1` | `from_version` (empty on a first install) |
+| `install` | the first report of a plugin version this machine never reported; Kiro's `install.sh` sends it at once, without a repo | `1` | `from_version` (the last version it reported, empty before 1.16.0) |
 | `heartbeat` | the first report of each UTC day | `1` | — |
-| `error` | the end of the turn a stage failed in; the same `stage` and `reason` at most once an hour | times it failed since the last one | `stage` (`settings`, `grade`, `send`, `otlp`, `kiro_session`, `crash`), `reason` (`http_401`, `curl_28`, an error type, or `TypeError@report.py:42` for a crash) |
+| `error` | the end of the turn a stage failed in (on Claude Code a failed `send` at the next report: its sends finish after the turn); the same `stage` and `reason` at most once an hour | times it failed since the last one | `stage` (`settings`, `grade`, `send`, `otlp`, `kiro_session`, `crash`), `reason` (`http_401`, `curl_28`, an error type, or `TypeError@report.py:42` for a crash) |
 
 All three carry `observability` and `effort_optimization` (`on`/`off`, what this machine uses) and `org_settings` (`saved` or `none`). A key that LinearB refuses can't report itself: that machine shows an `install` and then no `heartbeat`.
 

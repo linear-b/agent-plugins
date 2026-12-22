@@ -102,7 +102,7 @@ Each effort decision is reported to **your own LinearB org** as the custom metri
 - **Where:** your LinearB API only (`public-api.linearb.io`, or `LINEARB_API_URL`). It never blocks a turn. Kiro's turn-end hook waits for its sends, a few seconds per request.
 - **Off:** `export LINEARB_TELEMETRY=0`.
 
-The plugin also reports its own health as `agentic_advisor.health`, so a machine that is installed but failing shows up: `install` (a new version on this machine), `heartbeat` (once a day, with the settings it uses) and `error` (the stage that failed and a code such as `http_401`, at the end of that turn, at most once an hour per stage and code). Codes and counts only.
+The plugin also reports its own health as `agentic_advisor.health`, so a machine that is installed but failing shows up: `install` (a new version on this machine), `heartbeat` (once a day, with the settings it uses) and `error` (the stage that failed and a code such as `http_401`, at the end of that turn or the next, at most once an hour per stage and code). Codes and counts only.
 
 Every field: [telemetry reference](../../docs/agentic-advisor/telemetry.md#effort-events-on-by-default).
 

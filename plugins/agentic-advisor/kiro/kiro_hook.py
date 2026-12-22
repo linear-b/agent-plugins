@@ -181,12 +181,12 @@ class Adapter:
         finally:
             if lock:
                 lock.close()
-        self.env.pop("AGENTIC_ADVISOR_OTLP_EVENTS", None)
-        self.hook("health")  # last: it reports this turn's failures too
         # The rebuilt copies hold prompts and code: drop them when the session ends, and any left behind after a week.
         if self.event == HookEvent.SESSION_END and self.session.id:
             self.session.remove(".*")
         self.remove_old()
+        self.env.pop("AGENTIC_ADVISOR_OTLP_EVENTS", None)
+        self.hook("health")  # last: it reports this turn's failures too
 
     def otlp_lock(self):
         path = self.session.file(".otlp.lock")

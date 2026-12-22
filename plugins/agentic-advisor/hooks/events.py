@@ -115,7 +115,8 @@ def _post_all(events, hook_event):
             log(f"{hook_event}: error: {type(e).__name__}, could not send {label}")
             note("send", type(e).__name__)
         code = outcome.split(" ")[1]
-        if payload.get("metric_name") == Metric.HEALTH and not (code.startswith(("2", "4")) and code not in ("408", "429")):
+        may_pass = not code.isdigit() or code in ("000", "408", "429") or code[:1] == "5"  # no answer, busy, 5xx
+        if payload.get("metric_name") == Metric.HEALTH and may_pass:
             from health import requeue  # only here: other events aren't sent again
 
             requeue(payload)

@@ -1,10 +1,11 @@
 """The plugin's own health, as LinearB custom metrics, so a machine that's installed but failing isn't silent. Stdlib only.
 
 One metric, agentic_advisor.health, its kind in a tag:
-  install    the first report of a new plugin version on this machine (Kiro's install.sh sends it at once)
+  install    the first report of a plugin version this machine never reported (Kiro's install.sh sends it at once)
   heartbeat  the first report of the day, with the settings this machine uses
   error      a stage that failed and why (hooklib.note), sent at the end of the turn it happened in; the same stage
-             and reason at most once an hour, its value how many times it happened since
+             and reason at most once an hour, its value how many times it happened since (Claude Code's
+             detached sends fail after this hook ran: those go out at the next report)
 Codes and counts only, never a path, prompt or server text. Runs on Stop and SessionEnd: health.py [--install]
 """
 
@@ -22,6 +23,7 @@ from events import Metric
 from hooklib import SOURCE, Hook, HookEvent, log, state_dir, version
 
 RESEND_S = 3600
+MAX_VERSIONS = 20
 
 
 def _paths(folder):
@@ -43,9 +45,10 @@ def due(now_ms, today, folder):
         f.truncate(0)
         state = _load(state_path)
         found = []
-        if state.get("version", "?") != version():  # "": a first install whose send failed
-            found.append(({"kind": "install", "from_version": state.get("version") or ""}, 1))
-            state["version"] = version()
+        seen = [v for v in state.get("versions") or [] if isinstance(v, str)]
+        if version() not in seen:  # per version: an old session and a new one can run side by side
+            found.append(({"kind": "install", "from_version": seen[-1] if seen else ""}, 1))
+            state["versions"] = [*seen, version()][-MAX_VERSIONS:]
         if state.get("day") != today:
             found.append(({"kind": "heartbeat"}, 1))
             state["day"] = today
@@ -75,7 +78,7 @@ def requeue(payload):
         fcntl.flock(f, fcntl.LOCK_EX)
         state = _load(state_path)
         if tags.get("kind") == "install":
-            state["version"] = tags.get("from_version") or ""
+            state["versions"] = [v for v in state.get("versions") or [] if v != version()]
         elif tags.get("kind") == "heartbeat":
             state.pop("day", None)
         elif tags.get("kind") == "error":
@@ -111,7 +114,7 @@ def main():
     if not found:
         return
     who = hooklib.identity(hooklib.git, hook.folder)
-    url = hooklib.repo_url(hook.folder)
+    url = "" if install else hooklib.repo_url(hook.folder)  # install.sh runs in any folder: not the developer's repo
     branch = hooklib.git(hook.folder, "rev-parse", "--abbrev-ref", "HEAD") if url else ""
     common = settings()
     sent = [

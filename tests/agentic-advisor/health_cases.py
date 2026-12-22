@@ -68,6 +68,16 @@ def test_a_new_day_sends_a_heartbeat_and_a_new_version_an_install(box, monkeypat
     assert kinds(found) == [("install", None, None, 1)] and found[0][0]["from_version"] == hooklib.version()
 
 
+def test_two_versions_side_by_side_announce_themselves_once(box, monkeypatch):
+    now = int(time.time() * 1000)
+    health.due(now, "2026-12-22", folder())
+    monkeypatch.setattr(health, "version", lambda: "9.9.9")
+    assert kinds(health.due(now, "2026-12-22", folder())) == [("install", None, None, 1)]
+    for v in (hooklib.version(), "9.9.9", hooklib.version()):  # an old session and a new one, turn by turn
+        monkeypatch.setattr(health, "version", lambda v=v: v)
+        assert health.due(now, "2026-12-22", folder()) == []
+
+
 def test_an_error_goes_out_at_once_then_at_most_hourly_with_its_count(box):
     now = int(time.time() * 1000)
     health.due(now, "2026-12-22", folder())
@@ -124,7 +134,7 @@ def test_failed_sends_and_settings_fetches_are_queued(box, monkeypatch):
     assert [(t["stage"], t["reason"]) for t, _ in found if t["kind"] == "error"] == [("send", "http_401"), ("settings", "http_503")]
 
 
-@pytest.mark.parametrize("code, again", [("503", True), ("000", True), ("429", True), ("401", False), ("200", False)])
+@pytest.mark.parametrize("code, again", [("503", True), ("000", True), ("429", True), ("401", False), ("301", False), ("200", False)])
 def test_a_health_send_that_may_still_succeed_is_due_again(box, monkeypatch, code, again):
     now = int(time.time() * 1000)
     hooklib.note("grade", "http_500")
@@ -133,7 +143,7 @@ def test_a_health_send_that_may_still_succeed_is_due_again(box, monkeypatch, cod
     events._post_all([("h", events.event(events.Metric.HEALTH, v, now, "", ("", "none"), "", t)) for t, v in found], "Stop")
     hooklib.note("grade", "http_500")
     want = [("install", None, None, 1), ("heartbeat", None, None, 1), ("error", "grade", "http_500", 2)] if again else []
-    if code not in ("000", "200"):  # the failed sends are failures too, one per event
+    if int(code) >= 400:  # the refused sends are failures too, one per event
         want.append(("error", "send", f"http_{code}", 3))
     assert sorted(kinds(health.due(now + 1000, "2026-12-22", folder())), key=str) == sorted(want, key=str)
 
