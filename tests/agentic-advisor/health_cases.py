@@ -175,6 +175,13 @@ def test_the_stop_hook_posts_health_events_with_the_settings_in_use(box):
     assert len({p["timestamp"] for p in posted}) == 3  # one row per metric and time
 
 
+def test_org_settings_count_as_saved_when_either_is(box, monkeypatch):
+    monkeypatch.setattr(org_settings, "saved", lambda name: True if name == "effort_optimization" else None)
+    assert health.settings()["org_settings"] == "saved"
+    monkeypatch.setattr(org_settings, "saved", lambda name: None)
+    assert health.settings()["org_settings"] == "none"
+
+
 def test_only_turn_ends_or_an_install_send(box):
     run_hook(box, "UserPromptSubmit")
     assert sent(box, 0) == []

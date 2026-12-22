@@ -95,7 +95,7 @@ def settings():
     return {
         "observability": shown[org_settings.observability()],
         "effort_optimization": shown[org_settings.effort_optimization()],
-        "org_settings": "none" if org_settings.saved("observability") is None else "saved",
+        "org_settings": "none" if all(org_settings.saved(n) is None for n in org_settings.FILES) else "saved",
     }
 
 
