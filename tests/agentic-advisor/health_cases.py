@@ -122,7 +122,22 @@ def test_an_unsaved_state_sends_nothing_and_keeps_the_queue(box, monkeypatch):
     monkeypatch.setattr(health, "_save", lambda path, state: False)
     assert health.due(now, "2026-12-22", folder()) == []
     monkeypatch.setattr(health, "_save", save)
-    assert ("error", "grade", "http_500", 1) in kinds(health.due(now, "2026-12-22", folder()))
+    assert kinds(health.due(now, "2026-12-22", folder())) == [
+        ("install", None, None, 1),
+        ("heartbeat", None, None, 1),
+        ("error", "grade", "http_500", 1),
+    ]
+
+
+def test_a_failed_save_leaves_no_temp_file(box, monkeypatch):
+    def full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    os.makedirs(folder(), exist_ok=True)
+    before = set(os.listdir(folder()))
+    monkeypatch.setattr(health.json, "dump", full)
+    assert health._save(os.path.join(folder(), f"health.{hooklib.SOURCE}.json"), {}) is False
+    assert set(os.listdir(folder())) - before <= {"report.log"}
 
 
 def test_a_requeue_that_cannot_open_its_queue_is_logged(box, monkeypatch):

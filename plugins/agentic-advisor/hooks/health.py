@@ -77,23 +77,22 @@ def requeue(payload):
         return
     queue, state_path = paths
     try:
-        f = open(queue, "a+", encoding="utf-8")
-    except OSError:
-        return log("health: error: could not requeue a health event")
-    with f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        state = _load(state_path)
-        if tags.get("kind") == "install":
-            state["versions"] = [v for v in state.get("versions") or [] if v != version()]
-        elif tags.get("kind") == "heartbeat":
-            state.pop("day", None)
-        elif tags.get("kind") == "error":
-            key = f"{tags.get('stage')} {tags.get('reason')}"
-            pending = hooklib.as_dict(state.get("pending"))
-            pending[key] = int(pending.get(key) or 0) + int(payload.get("value") or 0)
-            state["pending"] = pending
-            hooklib.as_dict(state.get("sent")).pop(key, None)
-        _save(state_path, state)
+        with open(queue, "a+", encoding="utf-8") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            state = _load(state_path)
+            if tags.get("kind") == "install":
+                state["versions"] = [v for v in state.get("versions") or [] if v != version()]
+            elif tags.get("kind") == "heartbeat":
+                state.pop("day", None)
+            elif tags.get("kind") == "error":
+                key = f"{tags.get('stage')} {tags.get('reason')}"
+                pending = hooklib.as_dict(state.get("pending"))
+                pending[key] = int(pending.get(key) or 0) + int(payload.get("value") or 0)
+                state["pending"] = pending
+                hooklib.as_dict(state.get("sent")).pop(key, None)
+            _save(state_path, state)
+    except OSError:  # this runs in a detached sender: nothing else would see it
+        log("health: error: could not requeue a health event")
 
 
 def settings():
@@ -142,6 +141,7 @@ def _load(path):
 
 def _save(path, state):
     """Through a new file: never written through a link planted at the path."""
+    tmp = ""
     try:
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=os.path.basename(path) + ".")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -150,6 +150,11 @@ def _save(path, state):
         return True
     except OSError:
         log("health: error: could not save its state")
+        if tmp:  # a full disk would leave one behind at every turn
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
         return False
 
 
