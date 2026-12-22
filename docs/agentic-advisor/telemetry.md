@@ -37,6 +37,18 @@ Two more events say how the skill was used. They carry the same contributor, rep
 | **`agentic_advisor.skill_usage`** | once per run of the skill, also without a grade | `skill`, `turn`, `session_id`, `decision_id`, `started_by` (`model` or `user`), `outcome` (`graded`, `skipped` or `no_verdict`) |
 | **`agentic_advisor.advisor_context`** | once per grade call | `turn`, `session_id`, `status` (`received` or `unavailable`), `decision_id`, `grade`, `evidence` (LinearB's answer), `error` (such as `http_401` or `no_response`) |
 
+## Health (on by default)
+
+Custom metric `agentic_advisor.health`, sent at the end of a turn (`Stop` or `SessionEnd`), with the contributor, repo and version fields above. `tags.kind` says which:
+
+| kind | when | `value` | tags |
+| --- | --- | --- | --- |
+| `install` | the first report of a new plugin version on this machine; Kiro's `install.sh` sends it at once | `1` | `from_version` (empty on a first install) |
+| `heartbeat` | the first report of each UTC day | `1` | — |
+| `error` | the end of the turn a stage failed in; the same `stage` and `reason` at most once an hour | times it failed since the last one | `stage` (`settings`, `grade`, `send`, `otlp`, `kiro_session`, `crash`), `reason` (`http_401`, `curl_28`, an error type, or `TypeError@report.py:42` for a crash) |
+
+All three carry `observability` and `effort_optimization` (`on`/`off`, what this machine uses) and `org_settings` (`saved` or `none`). A key that LinearB refuses can't report itself: that machine shows an `install` and then no `heartbeat`.
+
 ## Coding activity (coding telemetry on)
 
 Custom metric `agentic_advisor.coding_activity`, sent at every `Stop` and at `SessionEnd`: one event per repo touched, `value` = lines the agent added.

@@ -26,7 +26,8 @@ for arg in "$@"; do
 done
 
 if [ -n "$uninstall" ]; then
-  rm -rf "$dest" "$skill" "${XDG_CACHE_HOME:-$HOME/.cache}/agentic-advisor/kiro"   # the rebuilt session copies
+  cache="${XDG_CACHE_HOME:-$HOME/.cache}/agentic-advisor"
+  rm -rf "$dest" "$skill" "$cache/kiro" "$cache"/health.kiro.*   # the rebuilt session copies, the health state
   rm -f "$hooks"
   echo "Removed LinearB Agentic Advisor from $kiro."
   exit 0
@@ -106,6 +107,15 @@ jq -n --arg t "$run trigger" --arg r "$run report" '{version: "v1", hooks: [
   {name: "agentic-advisor-report-end", trigger: "SessionEnd", action: {type: "command", command: $r}, timeout: 30}
 ]}' > "$hooks.new"
 mv "$hooks.new" "$hooks"
+
+# Tells LinearB this machine has it (agentic_advisor.health); quiet, and never fails the install.
+key="${token:-${LINEARB_API_TOKEN:-}}"
+[ -n "$key" ] || key="$(cat "$dest/kiro/token" 2>/dev/null || true)"
+if [ -n "$key" ]; then
+  LINEARB_API_TOKEN="$key" AGENTIC_ADVISOR_SOURCE=kiro AGENTIC_ADVISOR_POST_WAIT=1 \
+    LINEARB_AGENTIC_ADVISOR_MODES="${LINEARB_AGENTIC_ADVISOR_MODES:-$(cat "$dest/kiro/modes" 2>/dev/null || true)}" \
+    python3 -EsB "$dest/hooks/health.py" --install </dev/null >/dev/null 2>&1 || true
+fi
 
 version="$(jq -r '.version // "?"' "$dest/.claude-plugin/plugin.json")"
 echo "Installed LinearB Agentic Advisor $version for Kiro (CLI and IDE) in $kiro."

@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.16.0] - 2026-12-22
+
+### Added
+
+- Health reporting, in Claude Code and Kiro: the custom metric `agentic_advisor.health` tells LinearB when a machine installs a new version, that it's alive (once a day, with the settings it uses), and which stage failed and why (settings fetch, grade, sends, OTLP, a hook crash), at the end of the turn it failed in. The same failure is sent at most once an hour, with a count.
+
 ## [1.15.2] - 2026-12-21
 
 ### Fixed
