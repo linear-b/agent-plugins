@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.17.1] - 2026-12-22
+
+### Fixed
+
+- Health: when its state can't be saved (a full disk, a permissions error), nothing is sent and the queued failures are kept, instead of an `install` and a `heartbeat` at every turn. A health event that can't be queued again for its retry is now logged.
+
 ## [1.17.0] - 2026-12-22
 
 ### Added

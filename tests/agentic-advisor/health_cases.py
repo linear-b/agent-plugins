@@ -115,6 +115,25 @@ def test_a_planted_link_is_never_followed(box, tmp_path):
     assert health.due(int(time.time() * 1000), "2026-12-22", folder()) == [] and target.read_text() == ""
 
 
+def test_an_unsaved_state_sends_nothing_and_keeps_the_queue(box, monkeypatch):
+    now = int(time.time() * 1000)
+    hooklib.note("grade", "http_500")
+    save = health._save
+    monkeypatch.setattr(health, "_save", lambda path, state: False)
+    assert health.due(now, "2026-12-22", folder()) == []
+    monkeypatch.setattr(health, "_save", save)
+    assert ("error", "grade", "http_500", 1) in kinds(health.due(now, "2026-12-22", folder()))
+
+
+def test_a_requeue_that_cannot_open_its_queue_is_logged(box, monkeypatch):
+    gone = str(box / "gone")  # a folder that isn't there: the queue can't be opened
+    said = []
+    monkeypatch.setattr(health, "_paths", lambda folder: (f"{gone}/q", f"{gone}/s"))
+    monkeypatch.setattr(health, "log", said.append)
+    health.requeue({"metric_name": events.Metric.HEALTH, "tags": {"kind": "heartbeat"}})
+    assert said == ["health: error: could not requeue a health event"]
+
+
 def test_a_crash_in_a_hook_is_queued_by_type_and_place(box):
     def broken():
         raise KeyError("x")

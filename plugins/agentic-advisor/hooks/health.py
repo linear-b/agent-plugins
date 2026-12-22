@@ -42,7 +42,6 @@ def due(now_ms, today, folder):
         fcntl.flock(f, fcntl.LOCK_EX)
         f.seek(0)
         noted = f.read().split("\n")
-        f.truncate(0)
         state = _load(state_path)
         found = []
         seen = [v for v in state.get("versions") or [] if isinstance(v, str)]
@@ -63,18 +62,25 @@ def due(now_ms, today, folder):
             sent[key] = now_ms
             del pending[key]
         state.update(pending=pending, sent={k: t for k, t in sent.items() if now_ms - t < RESEND_S * 1000})
-        _save(state_path, state)
+        if not _save(state_path, state):
+            return []  # unsaved, these would repeat every turn: keep the queue for a later report
+        f.truncate(0)
     return found
 
 
 def requeue(payload):
     """A health event whose send may still succeed (no answer, 5xx) is due again at the next report."""
     tags = hooklib.as_dict(payload.get("tags"))
-    paths = _paths(state_dir() or "")
-    if not paths or not state_dir():
+    folder = state_dir()
+    paths = _paths(folder) if folder else None
+    if not paths:
         return
     queue, state_path = paths
-    with open(queue, "a+", encoding="utf-8") as f:
+    try:
+        f = open(queue, "a+", encoding="utf-8")
+    except OSError:
+        return log("health: error: could not requeue a health event")
+    with f:
         fcntl.flock(f, fcntl.LOCK_EX)
         state = _load(state_path)
         if tags.get("kind") == "install":
@@ -141,8 +147,10 @@ def _save(path, state):
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(state, f)
         os.replace(tmp, path)
+        return True
     except OSError:
         log("health: error: could not save its state")
+        return False
 
 
 if __name__ == "__main__":
