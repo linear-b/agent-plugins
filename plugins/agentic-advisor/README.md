@@ -44,13 +44,14 @@ Then:
 
 - **Kiro CLI:** start it with `kiro-cli --v3`. The hooks need the V3 engine.
 - **Kiro IDE:** trust the folder and reopen its window. The IDE runs hooks only in trusted folders.
-- **First run:** when Kiro asks to allow the skill, choose **Create allow rule to approve future similar actions** once.
+- **No allow prompts:** add `--always-allow`, and Kiro runs the skill and its own three commands without asking, in every repo. Without it, Kiro asks once per repo.
 
 | Option | What it does |
 | --- | --- |
 | `--token` | Saves your key for Kiro, from `LINEARB_API_TOKEN` or by asking. Needed for an IDE started from the Dock. |
 | `--observability` | Also reports coding activity, until an admin saves the [org setting](#org-settings). |
-| `--uninstall` | Removes the scripts, skill, hooks, saved key and mode. |
+| `--always-allow` | Adds allow rules for the skill and its own commands (its settings check, `git-facts.sh`, the verdict line) to `~/.kiro/settings/permissions.yaml`. Your other rules stay as they are. |
+| `--uninstall` | Removes the scripts, skill, hooks, saved key, mode and those allow rules. |
 
 - **Update:** `git -C agent-plugins pull`, then run the script again. The saved key and mode stay.
 - **Saved key:** `~/.kiro/agentic-advisor/kiro/token`, readable only by you. A `LINEARB_API_TOKEN` in Kiro's shell wins over it. To enter a different key: `LINEARB_API_TOKEN= install.sh --token`.

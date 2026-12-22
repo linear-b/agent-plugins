@@ -839,12 +839,20 @@ KSKILL="$KIRO_HOME/skills/agentic-advisor/SKILL.md"
 # shellcheck disable=SC2016  # markdown backticks, matched literally
 skill_takes_signals() {
   grep -q '^## Signals on Kiro' "$KSKILL" && ! grep -q 'curl -fsS\|x-api-key\|^## Access\|^## Repo Resolution\|pm/issues\|agentic-advisor/grade\|grade endpoint with' "$KSKILL" \
-    && grep -q 'git-facts.sh" "<cwd>"' "$KSKILL" && ! grep -q 'rerun the grade call\|Signal Gathering' "$KSKILL" \
+    && grep -qF "bash $KIRO_HOME/skills/agentic-advisor/git-facts.sh \"<cwd>\"" "$KSKILL" && ! grep -q 'rerun the grade call\|Signal Gathering' "$KSKILL" \
+    && grep -qF "\`bash $KIRO_HOME/skills/agentic-advisor/skill-state.sh\`" "$KSKILL" && ! grep -qF 'facts="$(' "$KSKILL" && ! grep -qF '$facts' "$KSKILL" && grep -qF "shell call is this command, alone" "$KSKILL" \
     && grep -q 'curl -fsS' "$PLUGIN/skills/agentic-advisor/SKILL.md" && ! grep -q 'Signals on Kiro' "$PLUGIN/skills/agentic-advisor/SKILL.md" \
     && sed -n 3p "$KSKILL" | grep -q "signals the plugin's Kiro hook adds" && ! sed -n 3p "$KSKILL" | grep -q 'curl\|TOKEN' \
     && grep -q 'kiro/install.sh --token' "$KSKILL" && ! grep -q 'fetch that ticket\|rule in Access\|^## Error Handling' "$KSKILL"
 }
 check "skill: Kiro's copy takes its figures from the hook and never calls the API; Claude Code's is unchanged" skill_takes_signals
+state_runs() {
+  local out code
+  out="$(LINEARB_AGENTIC_ADVISOR_ENABLED=off CLAUDE_EFFORT=high bash "$KIRO_HOME/skills/agentic-advisor/skill-state.sh")"
+  bash "$KIRO_HOME/skills/agentic-advisor/git-facts.sh" "$REPO" >/dev/null 2>&1; code=$?
+  [ "$out" = "enabled=off org= effort=high" ] && [ "$code" -ne 127 ]
+}
+check "skill: its state and git-facts scripts sit next to Kiro's copy and run" state_runs
 
 # A LinearB stand-in: canned answers by URL, the key header kept.
 cat > "$T/bin/curl" <<STUB
@@ -1164,6 +1172,135 @@ failed_turn() { events_of health | jq -e 'map(select(.tags.stage == "grade"))
   | length == 1 and .[0].tags.reason == "http_503" and .[0].value == 2 and .[0].source == "kiro"' >/dev/null; }
 check "health: the turn's report sends its failures once, counted, as Kiro's" failed_turn
 ADAPTER="$ADAPTER_SAVED"
+teardown
+
+# --always-allow: our rules in Kiro's global permissions file, the developer's own left as they are.
+setup
+PERMS="$KIRO_HOME/settings/permissions.yaml"
+SK="$KIRO_HOME/skills/agentic-advisor"
+"$PLUGIN/kiro/install.sh" >/dev/null
+no_rules_without_flag() { [ ! -e "$PERMS" ]; }
+check "always-allow: a plain install leaves Kiro's permissions alone" no_rules_without_flag
+"$PLUGIN/kiro/install.sh" --always-allow >/dev/null
+created() {
+  grep -qxF '      - agentic-advisor' "$PERMS" && grep -qxF "      - 'printf ''%s\n'' ''> LinearB*'" "$PERMS" \
+    && grep -qxF "      - 'bash $SK/skill-state.sh'" "$PERMS" && grep -qxF "      - 'bash $SK/git-facts.sh *'" "$PERMS" \
+    && [ "$(head -1 "$PERMS")" = "rules:" ]
+}
+check "always-allow: a new file gets the skill and its three commands" created
+"$PLUGIN/kiro/install.sh" --always-allow >/dev/null
+once() { [ "$(grep -c 'agentic-advisor: begin' "$PERMS")" = 1 ]; }
+check "always-allow: running it again keeps one copy" once
+"$PLUGIN/kiro/install.sh" --uninstall >/dev/null
+emptied() { [ "$(grep -v '^$' "$PERMS")" = "rules: []" ]; }
+check "always-allow: uninstall removes our rules" emptied
+teardown
+
+setup
+PERMS="$KIRO_HOME/settings/permissions.yaml"
+mkdir -p "$(dirname "$PERMS")"
+printf 'rules:\n  - capability: shell\n    effect: allow\n    match:\n      - git *\nworkspaceTrusted: true\n' > "$PERMS"
+cp "$PERMS" "$T/before"
+"$PLUGIN/kiro/install.sh" --always-allow >/dev/null
+merged() {
+  grep -qxF '      - git *' "$PERMS" && grep -qxF 'workspaceTrusted: true' "$PERMS" \
+    && [ "$(grep -c '^  - capability:' "$PERMS")" = 3 ] && [ "$(grep -c '^rules:' "$PERMS")" = 1 ]
+}
+check "always-allow: merges into the developer's own rules at their indentation" merged
+"$PLUGIN/kiro/install.sh" --uninstall >/dev/null
+restored() { cmp -s "$T/before" "$PERMS"; }
+check "always-allow: uninstall gives back the developer's file as it was" restored
+teardown
+
+setup
+PERMS="$KIRO_HOME/settings/permissions.yaml"
+mkdir -p "$(dirname "$PERMS")"
+printf 'rules:\n- capability: shell\n  effect: allow\n  match:\n  - git *\n' > "$PERMS"
+"$PLUGIN/kiro/install.sh" --always-allow >/dev/null
+flush() { [ "$(grep -c '^- capability:' "$PERMS")" = 3 ] && ! grep -q '^  - capability:' "$PERMS"; }
+check "always-allow: a list written flush left gets its rules flush left too" flush
+teardown
+
+setup
+PERMS="$KIRO_HOME/settings/permissions.yaml"
+mkdir -p "$(dirname "$PERMS")"
+printf 'workspaceTrusted: true\nrules: []\n' > "$PERMS"
+"$PLUGIN/kiro/install.sh" --always-allow >/dev/null
+from_empty() { ! grep -q 'rules: \[\]' "$PERMS" && grep -qxF 'workspaceTrusted: true' "$PERMS" && grep -q '^  - capability: skill' "$PERMS"; }
+check "always-allow: an empty rules list is filled in place" from_empty
+teardown
+
+setup
+PERMS="$KIRO_HOME/settings/permissions.yaml"
+mkdir -p "$(dirname "$PERMS")"
+printf 'rules:\n    - capability: shell\n      effect: allow\n      match:\n        - git *\n' > "$PERMS"; cp "$PERMS" "$T/before"
+"$PLUGIN/kiro/install.sh" --always-allow >/dev/null
+four() { [ "$(grep -c '^    - capability:' "$PERMS")" = 3 ]; }
+check "always-allow: a list indented four spaces gets its rules at four" four
+"$PLUGIN/kiro/install.sh" --uninstall >/dev/null
+four_back() { cmp -s "$T/before" "$PERMS"; }
+check "always-allow: and uninstall gives it back as it was" four_back
+teardown
+
+setup
+PERMS="$KIRO_HOME/settings/permissions.yaml"
+mkdir -p "$(dirname "$PERMS")"
+printf 'rules: [{capability: shell, effect: allow, match: [git *]}]\n' > "$PERMS"; cp "$PERMS" "$T/before"
+out="$("$PLUGIN/kiro/install.sh" --always-allow 2>&1)"; code=$?
+flow_left() { [ "$code" = 0 ] && cmp -s "$T/before" "$PERMS" && ! grep -q 'without asking' <<<"$out" && grep -q 'So the hooks load' <<<"$out"; }
+check "always-allow: a flow-style rules list is left alone and the install still finishes" flow_left
+teardown
+
+setup
+PERMS="$KIRO_HOME/settings/permissions.yaml"
+mkdir -p "$(dirname "$PERMS")"
+printf 'rules:\n  # agentic-advisor: begin (edited)\n  - capability: skill\n  - capability: shell\n' > "$PERMS"
+sed -i.bak 's/ (edited)/ (kiro\/install.sh --always-allow; --uninstall removes it)/' "$PERMS"; rm -f "$PERMS.bak"; cp "$PERMS" "$T/before"
+"$PLUGIN/kiro/install.sh" --uninstall >/dev/null
+no_end() { cmp -s "$T/before" "$PERMS"; }
+check "always-allow: with our end marker gone, uninstall deletes nothing" no_end
+teardown
+
+setup
+PERMS="$KIRO_HOME/settings/permissions.yaml"
+mkdir -p "$(dirname "$PERMS")"
+printf 'rules:\n  # mine\n' > "$T/real.yaml"; ln -s "$T/real.yaml" "$PERMS"; cp "$T/real.yaml" "$T/before"
+"$PLUGIN/kiro/install.sh" --uninstall >/dev/null
+untouched() { [ -L "$PERMS" ] && cmp -s "$T/before" "$T/real.yaml"; }
+check "always-allow: uninstall without the opt-in leaves the file (and its link) as it was" untouched
+"$PLUGIN/kiro/install.sh" --always-allow >/dev/null
+linked() { [ -L "$PERMS" ] && grep -q 'skill-state.sh' "$T/real.yaml"; }
+check "always-allow: a symlinked file is written through its link" linked
+teardown
+
+setup
+PERMS="$KIRO_HOME/settings/permissions.yaml"
+"$PLUGIN/kiro/install.sh" --always-allow >/dev/null
+"$KIRO_HOME/agentic-advisor/kiro/install.sh" --uninstall >/dev/null 2>&1
+own_copy() { ! grep -q 'agentic-advisor' "$PERMS"; }
+check "always-allow: the installed copy's --uninstall removes the rules too" own_copy
+teardown
+
+setup
+PERMS="$KIRO_HOME/settings/permissions.yaml"
+"$PLUGIN/kiro/install.sh" --always-allow >/dev/null
+grep -v '#' "$PERMS" > "$T/p" && cat "$T/p" > "$PERMS"   # Kiro may drop comments when it saves
+"$PLUGIN/kiro/install.sh" --always-allow >/dev/null
+no_dup() { [ "$(grep -c 'capability: skill' "$PERMS")" = 1 ]; }
+check "always-allow: without our markers, a reinstall doesn't add a second copy" no_dup
+"$PLUGIN/kiro/install.sh" --uninstall >/dev/null
+gone() { ! grep -q 'agentic-advisor' "$PERMS"; }
+check "always-allow: and uninstall still finds and removes them" gone
+teardown
+
+setup
+export KIRO_HOME="$T/o'connor/.kiro"
+out="$("$PLUGIN/kiro/install.sh" --always-allow 2>&1)"
+quoted() {
+  grep -qF "bash '$T/o'\\''connor/.kiro/skills/agentic-advisor/skill-state.sh'" "$KIRO_HOME/skills/agentic-advisor/SKILL.md" \
+    && [ ! -e "$KIRO_HOME/settings/permissions.yaml" ] && grep -q "can't match this path" <<<"$out"
+}
+check "always-allow: a path with a quote is shell-quoted in the skill and gets no rules" quoted
 teardown
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

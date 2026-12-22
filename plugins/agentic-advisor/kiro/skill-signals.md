@@ -7,3 +7,4 @@ On Kiro the plugin's prompt hook has already asked LinearB to grade this repo an
 - **`unavailable: the token was refused`** → grade **MEDIUM (signals unavailable)** and tell the user to save a valid token with `kiro/install.sh --token`.
 - **Any other `unavailable` line is missing data, not a calm repo:** grade **MEDIUM**, never LOW.
 - **Change-area (phase 2) on Kiro:** when an edit of yours is held for the grade, the hook sends that file's local git counts in its call, so the block it adds then grades the file too (`evidence` names it): use that grade. For the other files you'll touch, run `git-facts.sh` and grade them from its counts with the rules for a failed call; never send them yourself (that call needs the token).
+- **Run this skill's commands exactly as written**, script paths unquoted and without saving output to a variable: Kiro's allow rules only match that form, so anything else makes the developer approve it again.
