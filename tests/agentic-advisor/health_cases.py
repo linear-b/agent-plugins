@@ -124,6 +124,20 @@ def test_failed_sends_and_settings_fetches_are_queued(box, monkeypatch):
     assert [(t["stage"], t["reason"]) for t, _ in found if t["kind"] == "error"] == [("send", "http_401"), ("settings", "http_503")]
 
 
+@pytest.mark.parametrize("code, again", [("503", True), ("000", True), ("429", True), ("401", False), ("200", False)])
+def test_a_health_send_that_may_still_succeed_is_due_again(box, monkeypatch, code, again):
+    now = int(time.time() * 1000)
+    hooklib.note("grade", "http_500")
+    found = health.due(now, "2026-12-22", folder())
+    monkeypatch.setenv("STUB_CODE", code)
+    events._post_all([("h", events.event(events.Metric.HEALTH, v, now, "", ("", "none"), "", t)) for t, v in found], "Stop")
+    hooklib.note("grade", "http_500")
+    want = [("install", None, None, 1), ("heartbeat", None, None, 1), ("error", "grade", "http_500", 2)] if again else []
+    if code not in ("000", "200"):  # the failed sends are failures too, one per event
+        want.append(("error", "send", f"http_{code}", 3))
+    assert sorted(kinds(health.due(now + 1000, "2026-12-22", folder())), key=str) == sorted(want, key=str)
+
+
 def test_otlp_outcomes_become_codes():
     sys.path.insert(0, str(HOOKS.parent / "kiro"))
     import otlp

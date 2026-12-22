@@ -108,10 +108,17 @@ def _post_all(events, hook_event):
     def post(event):
         label, payload = event
         try:
-            log(f"{hook_event}: sent {label} -> {_post(payload)}")
+            outcome = _post(payload)
+            log(f"{hook_event}: sent {label} -> {outcome}")
         except Exception as e:  # nothing else would report it: this process has no output
+            outcome = f"error: {type(e).__name__}"
             log(f"{hook_event}: error: {type(e).__name__}, could not send {label}")
             note("send", type(e).__name__)
+        code = outcome.split(" ")[1]
+        if payload.get("metric_name") == Metric.HEALTH and not (code.startswith(("2", "4")) and code not in ("408", "429")):
+            from health import requeue  # only here: other events aren't sent again
+
+            requeue(payload)
 
     with ThreadPoolExecutor(SENDERS) as pool:
         list(pool.map(post, events))

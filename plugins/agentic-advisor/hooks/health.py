@@ -24,12 +24,18 @@ from hooklib import SOURCE, Hook, HookEvent, log, state_dir, version
 RESEND_S = 3600
 
 
+def _paths(folder):
+    """(the failure queue, the state file), or None when either is someone else's file or a link."""
+    paths = tuple(os.path.join(folder, f"health.{SOURCE}.{n}") for n in ("errors", "json"))
+    return None if any(os.path.lexists(p) and not hooklib.is_own_file(p) for p in paths) else paths
+
+
 def due(now_ms, today, folder):
     """[(tags, value)] due now, recorded as sent: under the queue's lock, so overlapping reports send each once."""
-    queue, state_path = (os.path.join(folder, f"health.{SOURCE}.{n}") for n in ("errors", "json"))
-    for path in (queue, state_path):
-        if os.path.lexists(path) and not hooklib.is_own_file(path):
-            return []
+    paths = _paths(folder)
+    if not paths:
+        return []
+    queue, state_path = paths
     with open(queue, "a+", encoding="utf-8") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         f.seek(0)
@@ -37,7 +43,7 @@ def due(now_ms, today, folder):
         f.truncate(0)
         state = _load(state_path)
         found = []
-        if state.get("version") != version():
+        if state.get("version", "?") != version():  # "": a first install whose send failed
             found.append(({"kind": "install", "from_version": state.get("version") or ""}, 1))
             state["version"] = version()
         if state.get("day") != today:
@@ -56,6 +62,29 @@ def due(now_ms, today, folder):
         state.update(pending=pending, sent={k: t for k, t in sent.items() if now_ms - t < RESEND_S * 1000})
         _save(state_path, state)
     return found
+
+
+def requeue(payload):
+    """A health event whose send may still succeed (no answer, 5xx) is due again at the next report."""
+    tags = hooklib.as_dict(payload.get("tags"))
+    paths = _paths(state_dir() or "")
+    if not paths or not state_dir():
+        return
+    queue, state_path = paths
+    with open(queue, "a+", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        state = _load(state_path)
+        if tags.get("kind") == "install":
+            state["version"] = tags.get("from_version") or ""
+        elif tags.get("kind") == "heartbeat":
+            state.pop("day", None)
+        elif tags.get("kind") == "error":
+            key = f"{tags.get('stage')} {tags.get('reason')}"
+            pending = hooklib.as_dict(state.get("pending"))
+            pending[key] = int(pending.get(key) or 0) + int(payload.get("value") or 0)
+            state["pending"] = pending
+            hooklib.as_dict(state.get("sent")).pop(key, None)
+        _save(state_path, state)
 
 
 def settings():
