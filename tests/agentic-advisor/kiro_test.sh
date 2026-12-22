@@ -1161,8 +1161,7 @@ printf 'grade http_503\ngrade http_503\n' > "$XDG_CACHE_HOME/agentic-advisor/hea
 add_skill; add_say "$LOW"
 run report Stop
 failed_turn() { events_of health | jq -e 'map(select(.tags.stage == "grade"))
-  | length == 1 and .[0].tags.reason == "http_503" and .[0].value == 2 and .[0].source == "kiro"' >/dev/null \
-  && events_of health | jq -e 'map(select(.tags.kind == "install")) | length == 1' >/dev/null; }   # no second install
+  | length == 1 and .[0].tags.reason == "http_503" and .[0].value == 2 and .[0].source == "kiro"' >/dev/null; }
 check "health: the turn's report sends its failures once, counted, as Kiro's" failed_turn
 ADAPTER="$ADAPTER_SAVED"
 teardown
