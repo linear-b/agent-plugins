@@ -1230,5 +1230,48 @@ from_empty() { ! grep -q 'rules: \[\]' "$PERMS" && grep -qxF 'workspaceTrusted: 
 check "always-allow: an empty rules list is filled in place" from_empty
 teardown
 
+setup
+PERMS="$KIRO_HOME/settings/permissions.yaml"
+mkdir -p "$(dirname "$PERMS")"
+printf 'rules:\n    - capability: shell\n      effect: allow\n      match:\n        - git *\n' > "$PERMS"; cp "$PERMS" "$T/before"
+"$PLUGIN/kiro/install.sh" --always-allow >/dev/null
+four() { [ "$(grep -c '^    - capability:' "$PERMS")" = 3 ]; }
+check "always-allow: a list indented four spaces gets its rules at four" four
+"$PLUGIN/kiro/install.sh" --uninstall >/dev/null
+four_back() { cmp -s "$T/before" "$PERMS"; }
+check "always-allow: and uninstall gives it back as it was" four_back
+teardown
+
+setup
+PERMS="$KIRO_HOME/settings/permissions.yaml"
+mkdir -p "$(dirname "$PERMS")"
+printf 'rules: [{capability: shell, effect: allow, match: [git *]}]\n' > "$PERMS"; cp "$PERMS" "$T/before"
+out="$("$PLUGIN/kiro/install.sh" --always-allow 2>&1)"; code=$?
+flow_left() { [ "$code" = 0 ] && cmp -s "$T/before" "$PERMS" && ! grep -q 'without asking' <<<"$out" && grep -q 'So the hooks load' <<<"$out"; }
+check "always-allow: a flow-style rules list is left alone and the install still finishes" flow_left
+teardown
+
+setup
+PERMS="$KIRO_HOME/settings/permissions.yaml"
+mkdir -p "$(dirname "$PERMS")"
+printf 'rules:\n  # agentic-advisor: begin (edited)\n  - capability: skill\n  - capability: shell\n' > "$PERMS"
+sed -i.bak 's/ (edited)/ (kiro\/install.sh --always-allow; --uninstall removes it)/' "$PERMS"; rm -f "$PERMS.bak"; cp "$PERMS" "$T/before"
+"$PLUGIN/kiro/install.sh" --uninstall >/dev/null
+no_end() { cmp -s "$T/before" "$PERMS"; }
+check "always-allow: with our end marker gone, uninstall deletes nothing" no_end
+teardown
+
+setup
+PERMS="$KIRO_HOME/settings/permissions.yaml"
+mkdir -p "$(dirname "$PERMS")"
+printf 'rules:\n  # mine\n' > "$T/real.yaml"; ln -s "$T/real.yaml" "$PERMS"; cp "$T/real.yaml" "$T/before"
+"$PLUGIN/kiro/install.sh" --uninstall >/dev/null
+untouched() { [ -L "$PERMS" ] && cmp -s "$T/before" "$T/real.yaml"; }
+check "always-allow: uninstall without the opt-in leaves the file (and its link) as it was" untouched
+"$PLUGIN/kiro/install.sh" --always-allow >/dev/null
+linked() { [ -L "$PERMS" ] && grep -q 'skill-state.sh' "$T/real.yaml"; }
+check "always-allow: a symlinked file is written through its link" linked
+teardown
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

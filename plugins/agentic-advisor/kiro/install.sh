@@ -140,7 +140,11 @@ if [ -n "$key" ]; then
 fi
 
 if [ -n "$always_allow" ]; then
-  python3 -EsB "$dest/kiro/permissions.py" add "$permissions" "$skill"
+  case "$skill" in
+    *[[:space:]]*) echo "Kiro allow rules can't match a path with spaces ($skill); Kiro will keep asking." >&2; always_allow="" ;;
+    *) python3 -EsB "$dest/kiro/permissions.py" add "$permissions" "$skill" \
+         || { echo "Couldn't update $permissions; the skill still works, Kiro will ask." >&2; always_allow=""; } ;;
+  esac
 fi
 
 version="$(jq -r '.version // "?"' "$dest/.claude-plugin/plugin.json")"
