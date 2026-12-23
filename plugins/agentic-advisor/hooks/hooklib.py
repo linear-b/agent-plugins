@@ -22,6 +22,7 @@ SKILL_FILE = os.path.join(PLUGIN, "skills", "agentic-advisor", "SKILL.md")
 SOURCE = os.environ.get("AGENTIC_ADVISOR_SOURCE") or "claude-code"  # the Kiro adapter sets "kiro"
 TICKET = re.compile(r"[A-Z][A-Z0-9]+-[0-9]+")
 MAX_LOG = 1024 * 1024
+CLOUD_GIT_EMAIL = "noreply@anthropic.com"  # git's user.email in every Claude Code cloud session, whoever runs it
 MAX_NOTES = 64 * 1024  # failures queued while none can be sent
 
 
@@ -232,6 +233,9 @@ def identity(git, folder):
         if "@" in email:
             return email, "kiro_account"
     email, source = git(folder, "config", "user.email"), "git"
+    signed_in = os.environ.get("CLAUDE_CODE_USER_EMAIL") or ""
+    if email == CLOUD_GIT_EMAIL and "@" in signed_in:
+        return signed_in, "claude_account"
     if "@" not in email:
         email, source = "" if SOURCE == "kiro" else _account_email(), "claude_account"
     return email, source if email else "none"

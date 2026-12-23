@@ -63,6 +63,25 @@ run SessionEnd; settle
 check "activity: a later report does not resend the same window" one_activity
 teardown
 
+sent_by() { cat "$T/curl"/call.* | jq -e --arg e "$1" --arg s "$2" '.entity.contributor_email == $e and .tags.identity_source == $s' >/dev/null; }
+setup; git -C "$REPO" config user.email noreply@anthropic.com; export CLAUDE_CODE_USER_EMAIL=me@example.com; run Stop; await_calls 1
+check "activity: a cloud session reports the signed-in person" sent_by me@example.com claude_account
+teardown
+setup; git -C "$REPO" config user.email noreply@anthropic.com; export CLAUDE_CODE_USER_EMAIL=; run Stop; await_calls 1
+check "activity: a cloud session without a signed-in email keeps git's" sent_by noreply@anthropic.com git
+teardown
+setup; export CLAUDE_CODE_USER_EMAIL=me@example.com; run Stop; await_calls 1
+check "activity: the developer's own git email still comes first" sent_by dev@example.com git
+teardown; unset CLAUDE_CODE_USER_EMAIL
+
+setup; git -C "$REPO" checkout -q -b ABC-7-dashboard; git -C "$REPO" -c user.name=t commit -q --allow-empty -m x
+# Claude Code writes HEAD for a session that didn't start in a repo.
+printf '{"type":"user","cwd":"%s","gitBranch":"HEAD","timestamp":"2026-12-23T10:00:00Z","message":{"content":"go"}}\n' "$REPO" >> "$TRANSCRIPT"
+run Stop; await_calls 2
+on_its_branch() { cat "$T/curl"/call.* | jq -se 'length == 2 and all(.[]; .tags.branch == "ABC-7-dashboard" and .tags.ticket == "ABC-7")' >/dev/null; }
+check "activity: a session started outside a repo reports the branch it worked on" on_its_branch
+teardown
+
 setup; export LINEARB_AGENTIC_ADVISOR_MODES="effort, ALL"; run SessionEnd; await_calls 1
 check "activity: 'all' in a list turns it on" one_activity
 teardown

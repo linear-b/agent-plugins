@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.17.2] - 2026-12-23
+
+### Fixed
+
+- Claude Code cloud sessions report the signed-in person instead of `noreply@anthropic.com`, git's email in every cloud session, and file ownership is judged for that person too.
+- A session that starts outside a repo and then works in one reports the branch it worked on. It was sent without one.
+
 ## [1.17.1] - 2026-12-22
 
 ### Fixed
