@@ -4,7 +4,7 @@ Everything here goes only to your own LinearB org, the one your `LINEARB_API_TOK
 
 ## Effort events (on by default)
 
-Custom metric `agentic_advisor.effort_decision`, `source: claude-code` (or `kiro`).
+Custom metric `agentic_advisor.effort_decision`, `source: claude-code` (or `kiro`, `copilot`).
 
 **What it reports** — effort events, of two kinds distinguished by `tags.phase`:
 
@@ -19,7 +19,7 @@ Fields on both events:
 
 | field | value |
 | --- | --- |
-| `entity.contributor_email` | on Kiro, the signed-in Kiro account (`kiro-cli whoami`), else `git config user.email`; on Claude Code, `git config user.email`, else the Claude Code account you're signed in with (`~/.claude.json`); in a Claude Code cloud session, where git's email is always `noreply@anthropic.com`, the signed-in account's email; resolves to a contributor |
+| `entity.contributor_email` | on Kiro, the signed-in Kiro account (`kiro-cli whoami`), else `git config user.email`; on Copilot, `git config user.email`; on Claude Code, `git config user.email`, else the Claude Code account you're signed in with (`~/.claude.json`); in a Claude Code cloud session, where git's email is always `noreply@anthropic.com`, the signed-in account's email; resolves to a contributor |
 | `tags.identity_source` | where that email came from: `git`, `claude_account`, `kiro_account` (Kiro's signed-in account, from `kiro-cli whoami`, which Kiro tries before git), or `none` |
 | `entity.repo_url` | your git remote → resolves to a repository |
 | `tags.effort_level`, `tags.repo` | the verdict's level (`LOW`/`MEDIUM`/`HIGH`) and repo name |
@@ -28,7 +28,7 @@ Fields on both events:
 | `tags.plugin_version` | the plugin version that produced the event |
 | `tags.session_id`, `tags.event_uuid` | the session, and a unique id per event |
 
-Decision events also carry `tags.turn` (the number of the prompt in the session), `tags.decision_id` (the grade call behind the verdict), `tags.evidence` (the verdict's evidence snippet), `tags.grading_duration_s`, and `tags.actual_effort` (the session's reasoning-effort setting, when Claude Code exposes it).
+Decision events also carry `tags.turn` (the number of the prompt in the session), `tags.decision_id` (the grade call behind the verdict), `tags.evidence` (the verdict's evidence snippet), `tags.grading_duration_s`, and `tags.actual_effort` (the session's reasoning-effort setting, when the agent exposes it).
 
 Two more events say how the skill was used. They carry the same contributor, repo, branch and version fields, and `value` is always `1`:
 
@@ -45,7 +45,7 @@ Custom metric `agentic_advisor.health`, sent at the end of a turn (`Stop` or `Se
 | --- | --- | --- | --- |
 | `install` | the first report of a plugin version this machine never reported; Kiro's `install.sh` sends it at once, without a repo | `1` | `from_version` (the last version it reported, empty before 1.16.0) |
 | `heartbeat` | the first report of each UTC day | `1` | — |
-| `error` | the end of the turn a stage failed in (on Claude Code a failed `send` or `grade` at the next report: they are found after the turn); the same `stage` and `reason` at most once an hour | times it failed since the last one | `stage` (`settings`, `grade`, `send`, `otlp`, `kiro_session`, `crash`), `reason` (`http_401`, `curl_28`, an error type, or `TypeError@report.py:42` for a crash) |
+| `error` | the end of the turn a stage failed in (on Claude Code a failed `send` or `grade`, and on Copilot a failed `send`, at the next report: they are found after the turn); the same `stage` and `reason` at most once an hour | times it failed since the last one | `stage` (`settings`, `grade`, `send`, `otlp`, `kiro_session`, `copilot_session`, `crash`), `reason` (`http_401`, `curl_28`, an error type, or `TypeError@report.py:42` for a crash) |
 
 All three carry `observability` and `effort_optimization` (`on`/`off`, what this machine uses) and `org_settings` (`saved` or `none`). A key that LinearB refuses can't report itself: that machine shows an `install` and then no `heartbeat`.
 
@@ -64,7 +64,7 @@ Custom metric `agentic_advisor.coding_activity`, sent at every `Stop` and at `Se
 | `committed_lines_added`, `committed_lines_deleted` | lines in those commits, from `git`. They cover what the rows above can't see, such as files a script wrote in another worktree. They overlap with the rows above and include anything else in the commit, such as lockfiles or your own edits, so don't add them up. A commit run in the background counts without its lines |
 | `turns`, `tool_calls`, `subagents`, `active_time_s` | session activity (idle gaps over 5 minutes don't count) |
 | `turns_steered`, `interrupts`, `tool_rejections`, `session_id` | steering: prompts you stopped (Esc) or tool calls you turned down; `turns_steered` counts each task once |
-| `tokens_input`, `tokens_output`, `tokens_cache_read`, `tokens_cache_creation`, `model`, `model_breakdown` | token use per model |
+| `tokens_input`, `tokens_output`, `tokens_cache_read`, `tokens_cache_creation`, `model`, `model_breakdown` | token use per model (not on Kiro, nor on a Copilot CLI too old to log each call's tokens) |
 | `branch`, `ticket`, `effort`, `plugin_version`, `identity_source`, `event_uuid` | context, as on the effort events |
 
 Every count is on every event, `0` when there was none. Session-wide counts (activity and tokens) go on one repo per report and are `0` on the others, so sums never double-count. **Counts only**: no file paths, code, diffs or prompts are sent; the repo and contributor are identified as on the effort events. It goes only to your own LinearB org, like the rest of the reporting, and `LINEARB_TELEMETRY=0` turns it off.
@@ -76,4 +76,4 @@ The same mode sends two events about each turn (a prompt and the work that follo
 | **`agentic_advisor.turn`** | active seconds | `turn`, `prompts`, `interrupts`, `subagents`, `compactions`, `context_tokens`, `active_time_s`, `duration_s` (with idle gaps), `tool_calls`, `tool_failures`, `tool_rejections` (by you), `tool_blocked` (by a hook or permission rule), and the token and model tags above |
 | **`agentic_advisor.tool_usage`** | calls of one tool in one turn | `turn`, `tool_name`, `skill_name`, `typed`, `calls`, `failures`, `rejections`, `blocked` |
 
-Both also carry `session_id`, `tool` and the context tags. `tool_name` is a built-in tool's name, or `mcp_` and the MCP server's name (`mcp_github`). Skill calls have `tool_name` = `Skill` and the skill's name in `skill_name`. In Claude Code, skills and custom commands you start by typing `/name` count too: `typed` says how many of the `calls` those were, and they aren't in the turn's `tool_calls`. **These are the real names**, including those of your own skills and MCP servers.
+Both also carry `session_id`, `tool` and the context tags. `tool_name` is a built-in tool's name, or `mcp_` and the MCP server's name (`mcp_github`). Skill calls have `tool_name` = `Skill` and the skill's name in `skill_name`. In Claude Code and Copilot, skills and custom commands you start by typing `/name` count too: `typed` says how many of the `calls` those were, and they aren't in the turn's `tool_calls`. **These are the real names**, including those of your own skills and MCP servers.

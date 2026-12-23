@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.svg">
-    <img src="docs/banner-light.svg" alt="LinearB Agent Plugins: engineering context from LinearB, right inside your AI coding agent. Effort advice and AI usage for Claude Code and Kiro" width="100%">
+    <img src="docs/banner-light.svg" alt="LinearB Agent Plugins: engineering context from LinearB, right inside your AI coding agent. Effort advice and AI usage for Claude Code, GitHub Copilot and Kiro" width="100%">
   </picture>
 </p>
 
@@ -24,13 +24,13 @@
 
 AI agents write code the same way whether the target is a calm, well-tested module or a file that's been rewritten five times this quarter. These plugins give the agent the context a senior engineer would have: how healthy the repo is, how fragile the files are, and how much care the change deserves.
 
-They also show you how your team works with AI agents. With usage telemetry on (the default), each effort decision is reported to your own LinearB org; coding observability (opt-in) adds the tools, skills and MCP servers the agent used and how much code it wrote. Works in Claude Code and Kiro.
+They also show you how your team works with AI agents. With usage telemetry on (the default), each effort decision is reported to your own LinearB org; coding observability (opt-in) adds the tools, skills and MCP servers the agent used and how much code it wrote. Works in Claude Code, GitHub Copilot and Kiro.
 
 ## Plugins
 
 | Plugin | What it does | Docs |
 | --- | --- | --- |
-| [**agentic-advisor**](plugins/agentic-advisor) | LinearB Agentic Advisor, for Claude Code and Kiro. **Effort:** before writing code, grades how fragile the target is (LinearB rework, incidents and unreviewed merges, plus local git history on the files being touched) and holds the agent to a matching **LOW / MEDIUM / HIGH** effort level: lean on calm repos, defensive on fragile ones. **Usage:** with telemetry on (the default), reports each decision to your LinearB org; coding observability (opt-in) adds tools, skills, MCP servers and AI coding activity. | [README](plugins/agentic-advisor) |
+| [**agentic-advisor**](plugins/agentic-advisor) | LinearB Agentic Advisor, for Claude Code, GitHub Copilot and Kiro. **Effort:** before writing code, grades how fragile the target is (LinearB rework, incidents and unreviewed merges, plus local git history on the files being touched) and holds the agent to a matching **LOW / MEDIUM / HIGH** effort level: lean on calm repos, defensive on fragile ones. **Usage:** with telemetry on (the default), reports each decision to your LinearB org; coding observability (opt-in) adds tools, skills, MCP servers and AI coding activity. | [README](plugins/agentic-advisor) |
 
 ## Quick start
 
@@ -54,6 +54,8 @@ They also show you how your team works with AI agents. With usage telemetry on (
 A general LinearB API token (**Settings → API Tokens**) also works, but only an Agentic Advisor key (`lb_agentic_…`) sends Kiro's detailed activity to LinearB's collector.
 
 **3. Restart Claude Code.** Hooks and the skill read the environment at launch.
+
+**Using GitHub Copilot?** Copilot CLI and VS Code install from the same marketplace: see [GitHub Copilot](plugins/agentic-advisor#github-copilot-cli-and-vs-code).
 
 **Using Kiro?** Kiro CLI and the Kiro IDE install with a script instead: see [Kiro CLI and IDE](plugins/agentic-advisor#kiro-cli-and-ide).
 
@@ -117,7 +119,7 @@ See the [plugin README](plugins/agentic-advisor) for triggers, the full grading 
 
 ## Requirements
 
-- [Claude Code](https://docs.claude.com/en/docs/claude-code) with plugin support, or [Kiro](https://kiro.dev) (CLI or IDE, V3 engine)
+- [Claude Code](https://docs.claude.com/en/docs/claude-code) with plugin support, [GitHub Copilot](https://github.com/features/copilot) (CLI or VS Code), or [Kiro](https://kiro.dev) (CLI or IDE, V3 engine)
 - A [LinearB](https://linearb.io) account and an API token (`LINEARB_API_TOKEN`): a LinearB Agentic Advisor key, created as in the [quick start](#quick-start), or a general org API token
 - `git`, `curl`, `jq` and Python 3.9 or newer (`python3`) on your `PATH`, on macOS or Linux (on Windows, use WSL)
 

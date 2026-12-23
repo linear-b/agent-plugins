@@ -19,7 +19,7 @@ import org_settings
 from activity_repos import Repo, collect, make_find_commits, make_repo_root
 from activity_turns import CALL_COUNTS, collect_turns
 from events import Metric
-from hooklib import SOURCE, Hook, HookEvent, git, identity, log, repo_url
+from hooklib import SOURCE, Hook, HookEvent, counts_tokens, git, identity, log, repo_url
 from transcript import epoch_ms, is_prompt, message, sum_tokens
 
 MAX_CARRIED_CALLS = 200
@@ -69,7 +69,7 @@ def _session_tags(session, tokens):
 
 
 def _token_tags(tokens):
-    if SOURCE == "kiro":  # its sessions carry no token usage: leave the tags out rather than report zero
+    if not counts_tokens(tokens):
         return {}
     total = Counter()
     for c in tokens.values():
@@ -164,8 +164,10 @@ def build_turn_payloads(turns, folder, session_repo="", branch="", session_id=""
                 "active_time_s": str(active),
                 "duration_s": str(round((t.last_ms - t.first_ms) / 1000)),
             }
-            if SOURCE != "kiro":  # its sessions record neither
-                tags.update(compactions=str(t.counts["compactions"]), context_tokens=str(t.context_tokens))
+            if SOURCE != "kiro":  # its sessions don't record them
+                tags["compactions"] = str(t.counts["compactions"])
+            if counts_tokens(t.usage):
+                tags["context_tokens"] = str(t.context_tokens)
             payloads.append(event(Metric.TURN, active, t.part_ms or t.seen_ms, n, tags))
         for tool, c in sorted(t.tools.items()):
             name, _, skill = tool.partition(":") if tool.startswith("Skill:") else (tool, "", "")

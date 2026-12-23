@@ -1,4 +1,4 @@
-"""The base of an agent's adapter (../kiro/): runs this plugin's Claude Code hooks, unchanged, on that agent's events.
+"""The base of an agent's adapter (../kiro/, ../copilot/): runs this plugin's Claude Code hooks, unchanged, on that agent's events.
 
 An adapter converts its agent's session to a Claude-shaped transcript, renames its tools to Claude's, and answers in its
 agent's shape. It sets AGENTIC_ADVISOR_SOURCE before importing this.
@@ -81,6 +81,7 @@ class Adapter:
         self.event = data.get("hook_event_name") or ""
         self.tool = self.TOOLS.get(data.get("tool_name") or "", "")  # "": one the hooks ignore
         self.folder = data.get("cwd") or "."
+        self.effort = ""  # the model's current level, when the agent tells it
         self.env = {**os.environ, "AGENTIC_ADVISOR_SOURCE": hooklib.SOURCE}
 
     def edit_ends(self):
@@ -166,7 +167,9 @@ class Adapter:
             task = as_dict(json.loads(session.read(".task") if session.copy else ""))
         except ValueError:
             task = {}
-        text, answered, call = signals.fetch(folder, prompt, inside, task.get("ticket") or "", task.get("decision_id") or "")
+        text, answered, call = signals.fetch(
+            folder, prompt, inside, task.get("ticket") or "", task.get("decision_id") or "", self.effort
+        )
         session.write(saved, text)
         if call:  # for the report: the agent makes no grade call of its own here
             session.write(".grades", json.dumps(call) + "\n", mode="a")
