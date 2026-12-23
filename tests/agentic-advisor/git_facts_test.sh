@@ -40,6 +40,11 @@ git -C "$R" config --unset user.email
 check "no identity: familiarity unknown"  [ "$(facts "$R" a.txt | jq -c '.files[0] | [.my_share, .my_last_commit_weeks]')" = '[null,null]' ]
 
 git -C "$R" config user.email dev@example.com
+git -C "$R" config user.email noreply@anthropic.com
+my_share() { CLAUDE_CODE_USER_EMAIL=$1 facts "$R" a.txt | jq -c '.files[0].my_share'; }
+check "cloud session: the signed-in email" [ "$(my_share dev@example.com)" = 0.143 ]
+check "cloud session: unknown without one" [ "$(my_share "")" = null ]
+git -C "$R" config user.email dev@example.com
 git -C "$R" mv a.txt b.txt; commit Owner owner@example.com "move a"
 check "history follows a rename"          [ "$(facts "$R" b.txt | jq -c '.files[0] | [.commits, .deleted_90d]')" = '[4,3]' ]
 

@@ -288,6 +288,8 @@ def report(transcript, state_file, effort):
         else:
             return []  # the other report is still running and will cover this window
         collected, context, turns = _collect_window(transcript, state_file)
+    if collected.session_repo and collected.branch in ("", "HEAD"):  # the session started outside a repo
+        collected = collected._replace(branch=git(collected.session_repo, "rev-parse", "--abbrev-ref", "HEAD"))
     now = int(time.time() * 1000)
     when = min(context["last_ms"] or now, now)  # when the work happened, not when it's sent
     payloads = build_payloads(*collected, effort, now_ms=when, turn=context["turn"])

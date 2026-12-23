@@ -19,7 +19,7 @@ Fields on both events:
 
 | field | value |
 | --- | --- |
-| `entity.contributor_email` | on Kiro, the signed-in Kiro account (`kiro-cli whoami`), else `git config user.email`; on Claude Code, `git config user.email`, else the Claude Code account you're signed in with (`~/.claude.json`); resolves to a contributor |
+| `entity.contributor_email` | on Kiro, the signed-in Kiro account (`kiro-cli whoami`), else `git config user.email`; on Claude Code, `git config user.email`, else the Claude Code account you're signed in with (`~/.claude.json`); in a Claude Code cloud session, where git's email is always `noreply@anthropic.com`, the signed-in account's email; resolves to a contributor |
 | `tags.identity_source` | where that email came from: `git`, `claude_account`, `kiro_account` (Kiro's signed-in account, from `kiro-cli whoami`, which Kiro tries before git), or `none` |
 | `entity.repo_url` | your git remote → resolves to a repository |
 | `tags.effort_level`, `tags.repo` | the verdict's level (`LOW`/`MEDIUM`/`HIGH`) and repo name |

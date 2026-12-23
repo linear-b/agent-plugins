@@ -25,6 +25,8 @@ def git(root, *args, check=True):
 def my_email(root):
     """The user's email mapped through .mailmap, as blame's are; "" without one."""
     email = "".join(git(root, "config", "user.email", check=False).split())
+    if email == "noreply@anthropic.com":  # every Claude Code cloud session has it, whoever runs it
+        email = os.environ.get("CLAUDE_CODE_USER_EMAIL") or ""
     name = git(root, "config", "user.name", check=False).strip()  # some .mailmap entries need the name too
     mapped = git(root, "check-mailmap", f"{name} <{email}>".strip(), check=False) if email else ""
     found = re.search(r"<(.*)>$", mapped.strip())
