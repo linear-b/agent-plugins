@@ -1,8 +1,9 @@
-"""Kiro logs no diff for files a shell command edits: compare the repo's files before and after it.
+"""The agent logs no diff for files a shell command edits: compare the repo's files before and after it.
 
-record("mark"|"settle", <state>, <the Kiro hook's payload>), from kiro_hook.py.
+record("mark"|"settle", <state>, <the hook's payload>, <ends>), from adapter.py. ends() -> ([(path, time)] of each edit
+that ended, the last turn's end), from the agent's own log.
 mark snapshots the repo before a shell command; settle, right after it, writes its line counts to
-<state>.<time>.<command hash>.json, which kiro_transcript.py reads. The snapshot is a git tree built in
+<state>.<time>.<command hash>.json, which session_log.py reads. The snapshot is a git tree built in
 <state>.d (a private index and object folder, deleted by settle), so no file in the repo's own .git changes.
 """
 import fcntl
@@ -14,7 +15,7 @@ import subprocess
 import time
 from contextlib import contextmanager
 
-from kiro_transcript import command_hash, edit_ends
+from session_log import command_hash
 from transcript import epoch_ms
 
 BUDGET_S = 2  # for all of one run's git calls; a repo that needs more is skipped for the session
@@ -98,14 +99,14 @@ def _only_tracking(repo, change, since):
 
 @contextmanager
 def _edited(state, mode):
-    """The file of noted edits, locked: Kiro runs the hooks of parallel tools at the same time."""
+    """The file of noted edits, locked: the agent runs the hooks of parallel tools at the same time."""
     with open(state + ".edited", mode, encoding="utf-8") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         yield f
 
 
 def note_edit(state, path):
-    """Kiro can edit a file while a shell command runs: its lines are the edit's, not the command's."""
+    """The agent can edit a file while a shell command runs: its lines are the edit's, not the command's."""
     with _edited(state, "a") as f:
         f.write(json.dumps([os.path.realpath(path), time.time_ns()]) + "\n")
 
@@ -121,25 +122,25 @@ def _notes(f):
     return out
 
 
-def _running(notes, source, folder):
-    """The noted edits still to land, by Kiro's log; a file's only edit has also landed once the file is written."""
-    ended, turn_end = edit_ends(source) if notes else ([], "")
+def _running(notes, ends, folder):
+    """The noted edits still to land, by the agent's log; a file's only edit has also landed once the file is written."""
+    ended, turn_end = ends() if notes else ([], "")
     out = {}
     for path, times in notes.items():
         times = [at for at in times if not turn_end or at // 10**6 > epoch_ms(turn_end)]  # a cancelled turn logs no end
         if not times or (len(times) == 1 and os.path.exists(path) and os.stat(path).st_mtime_ns >= times[0]):
             continue
-        ends = [at for p, at in ended if os.path.realpath(os.path.join(folder, p)) == path]
-        if sum(epoch_ms(at) >= times[0] // 10**6 for at in ends) < len(times):
+        done = [at for p, at in ended if os.path.realpath(os.path.join(folder, p)) == path]
+        if sum(epoch_ms(at) >= times[0] // 10**6 for at in done) < len(times):
             out[path] = times
     return out
 
 
-def forget_landed(state, source, folder):
+def forget_landed(state, ends, folder):
     """Keeps only the notes of edits still running. Emptied, never deleted: another hook may be waiting on its lock."""
     try:
         with _edited(state, "r+") as f:
-            running = _running(_notes(f), source, folder)
+            running = _running(_notes(f), ends, folder)
             f.seek(0)
             f.truncate()
             f.writelines(json.dumps([path, at]) + "\n" for path, times in running.items() for at in times)
@@ -179,20 +180,20 @@ def settle(state, payload):
         os.replace(out + ".tmp", out)
 
 
-def clear(state, source, folder):
+def clear(state, ends, folder):
     shutil.rmtree(state + ".d", ignore_errors=True)
     try:
         os.unlink(state + ".pending")
     except OSError:
         pass
-    forget_landed(state, source, folder)
+    forget_landed(state, ends, folder)
 
 
-def record(action, state, payload, source):
+def record(action, state, payload, ends):
     """Snapshots the repo, or counts what changed since. A failure only loses this command's counts."""
     folder = payload.get("cwd") or "."
     if action == "mark":  # one left by a command that never ran or was interrupted
-        clear(state, source, folder)
+        clear(state, ends, folder)
     try:
         if not os.path.exists(state + ".off"):
             kept = (mark if action == "mark" else settle)(state, payload)
@@ -205,4 +206,4 @@ def record(action, state, payload, source):
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
         ok = False
     if not ok:
-        clear(state, source, folder)
+        clear(state, ends, folder)

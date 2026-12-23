@@ -27,13 +27,14 @@ TIMEOUT_S = 6  # with the prompt's settings fetch (2.5s) and git_facts.py (~0.5s
 
 
 def api_token():
-    """The shell's token, else the one saved by install.sh --token."""
+    """The shell's token, else the one saved by Kiro's install.sh --token."""
     return token() or saved("token")
 
 
 def saved(name):
+    """What Kiro's install.sh saved."""
     try:
-        with open(os.path.join(HERE, name)) as f:
+        with open(os.path.join(HERE, "..", "kiro", name)) as f:
             return f.read().strip()
     except OSError:
         return ""

@@ -57,7 +57,7 @@ fi
 mkdir -p "$kiro/skills" "$kiro/hooks"
 rm -rf "$dest.new"
 mkdir -p "$dest.new/.claude-plugin"
-cp -R "$src/hooks" "$src/skills" "$src/kiro" "$dest.new/"
+cp -R "$src/hooks" "$src/skills" "$src/shared" "$src/kiro" "$dest.new/"
 cp "$src/.claude-plugin/plugin.json" "$dest.new/.claude-plugin/"   # the reporter reads the version from it
 # Kiro doesn't read Claude Code's managed settings, so the observability mode is saved with the scripts.
 # An update without the flag keeps the mode it was installed with.

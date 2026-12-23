@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.17.3] - 2026-12-23
+
+### Changed
+
+- Kiro: the code another agent's adapter can use too moved from `kiro/` to `shared/`. Nothing changes for users.
+
 ## [1.17.2] - 2026-12-23
 
 ### Fixed

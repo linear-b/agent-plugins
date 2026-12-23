@@ -9,41 +9,29 @@ import fcntl
 import glob
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
-os.environ.setdefault("AGENTIC_ADVISOR_SOURCE", "kiro")  # before hooklib reads it: this process's failures are Kiro's
-HERE = os.path.dirname(os.path.realpath(__file__))
-HOOKS = os.path.join(HERE, "..", "hooks")
-sys.path.insert(0, HOOKS)
+os.environ["AGENTIC_ADVISOR_SOURCE"] = "kiro"  # before hooklib reads it
+PLUGIN = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..")
+sys.path[:0] = [os.path.join(PLUGIN, "hooks"), os.path.join(PLUGIN, "shared")]
+import adapter  # noqa: E402
 import hooklib  # noqa: E402
 import kiro_transcript  # noqa: E402
 import org_settings  # noqa: E402
 import otlp  # noqa: E402
-import shell_edits  # noqa: E402
 import signals  # noqa: E402
-from hooklib import TICKET, HookEvent, as_dict, git  # noqa: E402
+from hooklib import HookEvent, as_dict  # noqa: E402
 
 BLOCK = 3  # not 2, which Python itself uses when it can't start a script
 LOCK_TRIES = 150  # x 0.1s waiting for this session's other report to send
-KEEP_S = 8 * 24 * 3600  # rebuilt copies left behind by a session that never ended
 
 
-class Session:
-    """This Kiro session's files in the private state folder: copies of it and what the hooks remember."""
-
-    def __init__(self, session_id, copy):
-        self.id = session_id if re.fullmatch(r"sess_[A-Za-z0-9_-]*", session_id) else ""
-        self.source = self._source()
-        state = hooklib.state_dir() if self.source else ""
-        self.dir = hooklib.private_dir(os.path.join(state, "kiro")) if state else ""
-        self.copy = self.file(copy)
-        if not (self.copy and self.file(copy + ".lock") and self.file(copy + ".state")):
-            self.copy = ""
+class Session(adapter.Session):
+    ID, FOLDER = r"sess_[A-Za-z0-9_-]*", "kiro"
 
     def _source(self):
         """Kiro's own record: sessions/<workspace hash>/<session id>/messages.jsonl."""
@@ -51,43 +39,13 @@ class Session:
         found = glob.glob(os.path.join(glob.escape(home), "sessions", "*", self.id, "messages.jsonl")) if self.id else []
         return next(filter(os.path.isfile, found), "")
 
-    def file(self, suffix):
-        """The path, or "" when it can't be used: never read or write through a planted link or file."""
-        path = os.path.join(self.dir, self.id + suffix)
-        return path if self.dir and (not os.path.lexists(path) or hooklib.is_own_file(path)) else ""
 
-    def read(self, suffix):
-        path = self.file(suffix)
-        try:
-            with open(path, encoding="utf-8") as f:
-                return f.read()
-        except OSError:
-            return ""
+class Adapter(adapter.Adapter):
+    TOOLS = kiro_transcript.TOOLS
 
-    def write(self, suffix, text, mode="w"):
-        path = self.file(suffix) if self.copy else ""
-        if path:
-            with open(path, mode, encoding="utf-8") as f:
-                f.write(text)
-
-    def remove(self, pattern):
-        for path in glob.glob(os.path.join(glob.escape(self.dir), self.id + pattern)) if self.dir else []:
-            if os.path.isdir(path) and not os.path.islink(path):
-                shutil.rmtree(path, ignore_errors=True)
-            else:
-                try:
-                    os.unlink(path)
-                except FileNotFoundError:
-                    pass  # an overlapping report of this session removed it first
-
-
-class Adapter:
     def __init__(self, action, data):
-        self.action, self.data = action, data
-        self.event = data.get("hook_event_name") or ""
-        self.tool = kiro_transcript.TOOLS.get(data.get("tool_name") or "", "")  # "": one the hooks ignore
-        self.folder = data.get("cwd") or "."
-        self.env = {**os.environ, "AGENTIC_ADVISOR_SOURCE": "kiro"}
+        super().__init__(data)
+        self.action = action
         # Kiro doesn't read Claude Code's managed settings: install.sh --observability saves the mode here.
         if not self.env.get("LINEARB_AGENTIC_ADVISOR_MODES"):
             self.env["LINEARB_AGENTIC_ADVISOR_MODES"] = signals.saved("modes")
@@ -113,19 +71,8 @@ class Adapter:
         elif self.event == HookEvent.PRE_TOOL and self.tool in ("Edit", "Write"):
             self.count_shell_edits("edit")
 
-    def count_shell_edits(self, action):
-        """Kiro logs no diff for a shell command's edits: coding activity counts them around the command, if it's on."""
-        if not org_settings.observability(self.env["LINEARB_AGENTIC_ADVISOR_MODES"]) or not self.session.copy:
-            return
-        if hooklib.is_off("LINEARB_TELEMETRY"):
-            return  # nothing to count for a report that won't be sent
-        state = os.path.join(self.session.dir, self.session.id + ".shell")
-        if not all(map(self.session.file, (".shell.pending", ".shell.edited", ".shell.off"))) or os.path.islink(state + ".d"):
-            return
-        if action == "edit":
-            path = as_dict(self.payload.get("tool_input")).get("file_path")
-            return shell_edits.note_edit(state, os.path.join(self.folder, str(path))) if path else None
-        shell_edits.record(action, state, self.data, self.session.source)
+    def edit_ends(self):
+        return kiro_transcript.edit_ends(self.session.source)
 
     def claude_payload(self):
         """The payload Claude Code would send: its tool names, file_path, and the rebuilt transcript."""
@@ -145,15 +92,6 @@ class Adapter:
             if payload["tool_input"].get("path") is not None:
                 payload["tool_input"]["file_path"] = payload["tool_input"]["path"]
         return payload
-
-    def hook(self, name):
-        """What a Claude Code hook answers to this event."""
-        command = [sys.executable, "-EsB", os.path.join(HOOKS, f"{name}.py")]
-        out = subprocess.run(command, input=json.dumps(self.payload), capture_output=True, text=True, env=self.env)
-        try:
-            return as_dict(as_dict(json.loads(out.stdout)).get("hookSpecificOutput"))
-        except ValueError:
-            return {}
 
     def report(self):
         key = signals.api_token()
@@ -250,76 +188,18 @@ class Adapter:
         self.session.write(".email", email)
         return email
 
-    def remove_old(self):
-        for folder, _, names in os.walk(self.session.dir, topdown=False) if self.session.dir else []:
-            for path in [os.path.join(folder, n) for n in names] + ([folder] if folder != self.session.dir else []):
-                try:
-                    if os.lstat(path).st_mtime < time.time() - KEEP_S:
-                        (os.rmdir if path == folder else os.unlink)(path)
-                except OSError:
-                    continue  # a folder that isn't empty, or a file another hook just removed
-
     def trigger(self):
         answer = self.hook("trigger")
         if answer.get("permissionDecision") == "deny":
-            print(answer.get("permissionDecisionReason") or "", end="\n\n")
-            try:  # a hold that comes before any prompt nudge still gets the figures to grade from
-                print(self.signals(reuse=True))
+            try:
+                for text in self.held(answer):
+                    print(text)
             finally:
                 sys.exit(BLOCK)
         # Kiro adds a prompt hook's output to the model's context; its other hooks have no context channel.
         if self.event == HookEvent.PROMPT:
-            self.on_prompt(answer.get("additionalContext") or "", str(self.data.get("prompt") or ""))
-
-    def on_prompt(self, nudge, prompt):
-        session, ticket = self.session, TICKET.search(prompt)
-        if session.copy:  # every prompt is a new task: no grade, ticket or decision_id carries over from the last one
-            session.remove(".task")
-            session.remove(".signals.*")
-            if ticket:
-                session.write(".task", json.dumps({"ticket": ticket.group(0)}) + "\n")
-        # The nudge comes once per session; a later prompt naming a ticket still gets that ticket's figures, but only
-        # if this session got figures before: off and baseline sessions never are.
-        nudged = session.copy and os.path.isfile(session.file(".nudged"))
-        if not nudge and not (ticket and nudged and org_settings.effort_optimization()):  # the org may turn it off mid-session
-            return
-        if nudge:
-            print(nudge, end="\n\n")
-        print(self.signals(prompt))
-
-    def signals(self, prompt="", reuse=False):
-        """The LinearB figures of this repo: the hook holds the token, never the model. A prompt fetches them (its
-        ticket may differ) and they're saved for the session's holds; a held edit also sends its file's git counts."""
-        session, folder, inside = self.session, self.folder, ""
-        path = str(as_dict(self.payload.get("tool_input")).get("file_path") or "")
-        at = folder
-        if path:  # a held edit is graded for the edited file's repo, which may not be the session's
-            path = os.path.join(folder, path)
-            at = os.path.dirname(path)
-            while not os.path.isdir(at) and os.path.dirname(at) != at:  # a new file's folder may not exist yet
-                at = os.path.dirname(at)
-        root = git(at, "rev-parse", "--show-toplevel")
-        folder = root or folder
-        saved = ".signals." + hooklib.sha1(folder)[:12]
-        if path and root:  # git gives the path inside the repo, so a symlinked folder (macOS /var) still matches
-            inside = git(at, "rev-parse", "--show-prefix") + os.path.relpath(path, at)
-            saved += "." + hooklib.sha1(inside)[:12]
-        known = session.read(saved) if reuse and session.copy else ""
-        if known:
-            return known
-        session.write(".nudged", "")
-        try:  # a hold's call keeps the current task's ticket and decision_id, in any repo
-            task = as_dict(json.loads(session.read(".task") if session.copy else ""))
-        except ValueError:
-            task = {}
-        text, answered, call = signals.fetch(folder, prompt, inside, task.get("ticket") or "", task.get("decision_id") or "")
-        session.write(saved, text)
-        if call:  # for the report: the agent makes no grade call of its own here
-            session.write(".grades", json.dumps(call) + "\n", mode="a")
-        # The prompt's figures name the task for its holds; without them its own ticket still stands.
-        if answered and not reuse:
-            session.write(".task", json.dumps(answered) + "\n")
-        return text
+            for text in self.on_prompt(answer.get("additionalContext") or "", str(self.data.get("prompt") or "")):
+                print(text)
 
 
 def main():
