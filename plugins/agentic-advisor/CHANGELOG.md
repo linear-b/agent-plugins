@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.17.3] - 2026-12-24
+
+### Fixed
+
+- Claude Code no longer needs `jq`. Without it every grade call failed, so each task was graded MEDIUM with nothing to show why. The skill now uses `python3`, which the hooks already need. Kiro's `install.sh` still needs `jq`.
+
 ## [1.17.2] - 2026-12-23
 
 ### Fixed
