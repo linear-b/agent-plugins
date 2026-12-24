@@ -233,6 +233,49 @@ class Kiro(Agent):
         return {"path": str(self.app), "oldStr": old, "newStr": new}
 
 
+class Copilot(Agent):
+    name, sid = "copilot", "5f1c2d3e-1111-2222-3333-444455556666"
+
+    def install(self):
+        """`copilot plugin install` copies the plugin's folder; .plugin/plugin.json names the hooks. The key is saved
+        with save-key.sh, and the org's own setting turns observability on."""
+        plugin = copied(self.home / ".copilot/installed-plugins/linearb-ai/agentic-advisor")
+        self.env["PLUGIN_ROOT"] = str(plugin)
+        self.hooks = self.hooks_of(plugin / json.loads((plugin / ".plugin/plugin.json").read_text())["hooks"], "bash")
+        (save_key,) = plugin.rglob("save-key.sh")
+        subprocess.run([str(save_key)], env={**self.env, "LINEARB_API_TOKEN": KEY}, check=True, capture_output=True)
+
+    def start(self):
+        self.session = self.home / ".copilot/session-state" / self.sid / "events.jsonl"
+        self.session.parent.mkdir(parents=True)
+        self.log("session.start", context={"cwd": str(self.repo), "branch": "main"}, reasoningEffort="medium")
+
+    def log(self, kind, **data):
+        self.write({"type": kind, "id": f"e{self.calls}", "timestamp": self.stamp(), "data": data})
+
+    def says_user(self, text):
+        self.log("user.message", content=text)
+        self.log("session.usage_record", usage={"model": "m", "inputTokens": 100, "outputTokens": 7, "cacheReadTokens": 60})
+
+    def tool(self, name, args, result="", **more):
+        id_ = self.call_id()
+        self.log("tool.execution_start", toolCallId=id_, toolName=name, arguments=args)
+        self.log("tool.execution_complete", toolCallId=id_, success=True, result={"content": "ok", "detailedContent": result}, **more)
+
+    def grades(self):
+        self.tool("skill", {"skill": "agentic-advisor"})
+
+    def edits(self, old, new):
+        diff = f"--- a{self.app}\n+++ b{self.app}\n@@ -1,1 +1,1 @@\n-{old}\n+{new}\n"
+        self.tool("edit", self.edit_args(old, new), diff)
+
+    def ran(self, command, added):
+        self.tool("bash", {"command": command}, shellExecution={"exitCode": 0})
+
+    def edit_args(self, old, new):
+        return {"path": str(self.app), "old_str": old, "new_str": new}
+
+
 def copied(folder):
     shutil.copytree(PLUGIN, folder, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
     return folder
@@ -340,7 +383,7 @@ def compare(agent, update=UPDATE):
         raise AssertionError(f"{agent.name} changed (if you meant it: UPDATE_GOLDEN=1):\n{diff[:4000]}")
 
 
-@pytest.mark.parametrize("agent", [Claude, Kiro])
+@pytest.mark.parametrize("agent", [Claude, Kiro, Copilot])
 def test_session(agent, tmp_path):
     compare(agent(tmp_path))
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.18.0] - 2026-12-23
+
+### Added
+
+- GitHub Copilot: the plugin works in Copilot CLI and in VS Code's Copilot agent, from the same marketplace, with `source: copilot`. The grade is in the context at the first prompt, edits and subagent spawns wait for the verdict, and effort decisions, coding activity, turns, tools, tokens and health are reported. The hook asks LinearB for the grade, so the model never needs the key.
+- `adapters/copilot/save-key.sh` saves the key for Copilot, whose settings can't carry it. A company can write it to `/etc/linearb/agentic-advisor.env` instead.
+
+### Fixed
+
+- A verdict printed after a typed `/agentic-advisor` counts, in every agent. The agent's edits were still held, up to 3 times, unless it ran the skill again itself.
+
 ## [1.17.3] - 2026-12-23
 
 ### Changed

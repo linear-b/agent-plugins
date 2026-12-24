@@ -20,7 +20,7 @@ import events
 import hooklib
 import org_settings
 from events import Metric
-from hooklib import SOURCE, Hook, HookEvent, as_dict, log
+from hooklib import Hook, HookEvent, as_dict, counts_tokens, log
 from skill_facts import SkillFacts
 from transcript import EFFORT, GRADE_PATH, GRADED, RAW_RUN, TYPED, epoch_ms, is_doc, is_skill_call, is_skill_read
 from transcript import message, printed_lines, raw_lines, records, text_of, tool_input
@@ -90,7 +90,7 @@ def summarize(transcript):
                 verdict = ms
     start = edit if verdict is None else verdict + 1
     graded = verdict is not None and verdict >= run
-    counted = SOURCE != "kiro"  # its sessions carry no token usage: leave it unset rather than report zero
+    counted = counts_tokens(spent)
     return {
         "session_name": title or ai_title,
         "model": model,
@@ -164,8 +164,8 @@ class Report:
             )
             tags = {**{k: v for k, v in item.items() if k not in ("id", "ts")}, "turn": str(item["turn"])}
             self.add(label, metric, 1, tags, item["ts"])
-            if metric is Metric.ADVISOR_CONTEXT and item.get("status") == "unavailable" and hooklib.SOURCE != "kiro":
-                hooklib.note("grade", item.get("error"))  # Kiro's hook made the call and noted it already
+            if metric is Metric.ADVISOR_CONTEXT and item.get("status") == "unavailable" and hooklib.SOURCE == "claude-code":
+                hooklib.note("grade", item.get("error"))  # the other agents' hook made the call and noted it already
 
     def decisions(self, verdicts):
         for line, fact in verdicts.items():

@@ -119,6 +119,7 @@ class _Collector:
         self.repos, self.session = defaultdict(Repo), Counter()
         self.usage = {}  # message id -> (model, usage); a streamed message repeats its usage, keep the last
         self.cwd, self.ms, self.last_main_s = "", 0, 0
+        self.edited = set()
         context["last_ms"] = 0
         for key in ("cwd", "branch", "session_id"):
             context.setdefault(key, "")
@@ -211,6 +212,8 @@ class _Collector:
         return call, not failed
 
     def _count_edit(self, result):
+        if not result.get("sameCall"):  # Copilot: a patch's further files
+            self.edited = set()  # the repos this call's edit is counted in
         path, patch = result.get("filePath"), result.get("structuredPatch")
         created = result.get("type") == "create"
         repo = self.repo_root(path, self.cwd) if path and ("structuredPatch" in result or created) else ""
@@ -221,7 +224,10 @@ class _Collector:
             text = result.get("content") or ""
             added = text.count("\n") + (1 if text and not text.endswith("\n") else 0)
         self.repos[repo].add_lines("ai", path, added, deleted)
-        self.repos[repo].counts["edits_applied"] += 1
+        if repo not in self.edited:
+            self.edited.add(repo)
+            self.repos[repo].counts["edits_applied"] += 1
+            self.repos[repo].counts["edits_proposed"] += bool(result.get("sameCall"))  # _settle counted the first file's
         self.repos[repo].counts["edits_user_modified"] += bool(result.get("userModified"))
 
     def _count_shell_edits(self, result):

@@ -5,7 +5,7 @@ Sizes your coding agent's **effort** to how fragile the code is, before it write
 - At the start of a code task it grades the repo from LinearB (rework, unreviewed merges, incidents, the ticket) and local git history on the files you touch.
 - It prints one verdict line, **Reduced**, **Kept** or **Raised** effort, and holds the agent to it: lean on calm repos, careful on fragile ones.
 - It never blocks. Without LinearB data it works at MEDIUM.
-- With [usage telemetry](#usage-telemetry-on-by-default) on (the default), it reports each effort decision to your own LinearB org; [coding observability](#coding-observability-opt-in-off-by-default) (opt-in) adds the tools, skills and MCP servers used and AI coding activity. Works in Claude Code and Kiro.
+- With [usage telemetry](#usage-telemetry-on-by-default) on (the default), it reports each effort decision to your own LinearB org; [coding observability](#coding-observability-opt-in-off-by-default) (opt-in) adds the tools, skills and MCP servers used and AI coding activity. Works in Claude Code, GitHub Copilot and Kiro.
 
 **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 
@@ -31,6 +31,51 @@ Then add your key to `~/.claude/settings.json` and restart Claude Code (hooks lo
 - **Get the key:** **LinearB → Company Settings → AI Tools → Skills → LinearB Agentic Advisor → Create API key**. A general token from **Settings → API Tokens** also works, but can't send Kiro's detailed activity.
 - **Whole org:** put the same `env` block in your Claude Code managed settings. A managed value wins over a personal one.
 - **On-prem or regional LinearB:** also set `"LINEARB_API_URL": "https://<your-linearb-api-host>"`.
+
+### GitHub Copilot (CLI and VS Code)
+
+```
+copilot plugin marketplace add linear-b/agent-plugins
+copilot plugin install agentic-advisor@linearb-ai
+```
+
+Then save your key where the hooks read it, and start a new session:
+
+```
+~/.copilot/installed-plugins/linearb-ai/agentic-advisor/adapters/copilot/save-key.sh
+```
+
+It asks for the key (or takes `LINEARB_API_TOKEN`), and keeps `LINEARB_API_URL` with it when that's set. A saved address goes with its key, so set it again when you change the key. `--remove` deletes both. A CLI started from a shell that exports `LINEARB_API_TOKEN` needs no saved key.
+
+**Whole org:** Copilot's managed settings install the plugin for everyone and keep it current. Put this in `copilot/managed-settings.json` of your enterprise's `.github-private` repo, or in the file your MDM delivers (macOS `/Library/Application Support/GitHubCopilot/managed-settings.json`, Linux `/etc/github-copilot/managed-settings.json`):
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "linearb-ai": {
+      "source": { "source": "github", "repo": "linear-b/agent-plugins" },
+      "autoUpdate": true
+    }
+  },
+  "enabledPlugins": { "agentic-advisor@linearb-ai": true }
+}
+```
+
+Those settings can't carry the key, so have your MDM write it on each machine, as root:
+
+```
+mkdir -p /etc/linearb
+echo 'LINEARB_API_TOKEN=<your LinearB Agentic Advisor key>' > /etc/linearb/agentic-advisor.env
+chmod 755 /etc/linearb
+chmod 644 /etc/linearb/agentic-advisor.env
+```
+
+Any `LINEARB_` variable can go in that file, one per line. A variable in the shell wins over it, and it wins over the developer's saved key.
+
+- **Heads-up:** any Copilot managed setting turns off the Claude and Codex agents inside VS Code by default. `vscode.allowedHarnesses` (VS Code 1.147+, file or MDM only) allows them again.
+- **VS Code:** covers its Copilot agent, which runs the same hooks as the CLI. Not the older Local agent, nor Copilot's cloud agent.
+
+Works as in Claude Code, with `source: copilot`. The contributor is git's email. Token counts need a recent Copilot CLI. Not on Copilot: a hold on edits a subagent makes (its spawn is held instead), lines a subagent writes with shell commands, and the verdict as a notice.
 
 ### Kiro CLI and IDE
 
@@ -93,7 +138,7 @@ What wins, top first:
 3. On Kiro, the mode saved by `install.sh --observability`.
 4. The default.
 
-Claude Code's hooks never wait on the network, and Kiro's prompt and turn-end hooks wait at most 2 seconds: they read a copy in `${XDG_CACHE_HOME:-~/.cache}/agentic-advisor/org/` and refresh it from `GET /api/v1/agentic-advisor/settings` when it's 3 hours old (in Kiro also when it's missing or from another key). If a refresh fails, the last copy stays.
+Claude Code's and Copilot's hooks never wait on the network for them, and Kiro's prompt and turn-end hooks wait at most 2 seconds: they read a copy in `${XDG_CACHE_HOME:-~/.cache}/agentic-advisor/org/` and refresh it from `GET /api/v1/agentic-advisor/settings` when it's 3 hours old (in Kiro also when it's missing or from another key). If a refresh fails, the last copy stays.
 
 ## Usage telemetry (on by default)
 
@@ -115,7 +160,7 @@ With coding telemetry on (the [org setting](#org-settings), or `"LINEARB_AGENTIC
 - **Lines:** added and deleted, by edits and by shell commands, plus lines in the agent's commits.
 - **Work:** edits applied or rejected, files touched by extension (`py:3,ts:1`), commits, PRs, turns, tool calls, subagents, active time, interrupts.
 - **Names:** the real names of tools, skills and MCP servers, your own included.
-- **Tokens:** per model (Claude Code only).
+- **Tokens:** per model (Claude Code and Copilot).
 
 Counts only: never file paths, code, diffs or prompts. Every field: [telemetry reference](../../docs/agentic-advisor/telemetry.md#coding-activity-coding-telemetry-on).
 
@@ -125,13 +170,13 @@ Counts only: never file paths, code, diffs or prompts. Every field: [telemetry r
 
 - `LINEARB_API_TOKEN` (without it, the skill works at MEDIUM).
 - Python 3.9+ as `python3`, plus `git`, `curl` and `jq`, on `PATH`. Without Python the hooks do nothing.
-- macOS or Linux (on Windows, use WSL). No MCP connector needed.
+- macOS or Linux (on Windows, use WSL; in Copilot on Windows the hooks do nothing). No MCP connector needed.
 
 ## Opting out
 
 - **Reporting only:** `export LINEARB_TELEMETRY=0`, then relaunch. The skill keeps working.
 - **The skill, just for you:** `LINEARB_AGENTIC_ADVISOR_ENABLED=false` in your shell or `env`, then relaunch. It still runs if you ask for it by name. An admin's saved [Effort optimization](#org-settings) wins over this.
-- **Everything:** disable the plugin in `/plugin`.
+- **Everything:** disable the plugin in `/plugin`; in Copilot, `copilot plugin uninstall agentic-advisor`.
 
 ## Troubleshooting
 

@@ -19,11 +19,16 @@ from enum import Enum
 PLUGIN = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 # The file the trigger hook tells the agent to read. Any other copy is someone working on the skill, not a run.
 SKILL_FILE = os.path.join(PLUGIN, "skills", "agentic-advisor", "SKILL.md")
-SOURCE = os.environ.get("AGENTIC_ADVISOR_SOURCE") or "claude-code"  # the Kiro adapter sets "kiro"
+SOURCE = os.environ.get("AGENTIC_ADVISOR_SOURCE") or "claude-code"  # the adapters set "kiro" and "copilot"
 TICKET = re.compile(r"[A-Z][A-Z0-9]+-[0-9]+")
 MAX_LOG = 1024 * 1024
 CLOUD_GIT_EMAIL = "noreply@anthropic.com"  # git's user.email in every Claude Code cloud session, whoever runs it
 MAX_NOTES = 64 * 1024  # failures queued while none can be sent
+
+
+def counts_tokens(found):
+    """Whether the session's log tells token usage: Kiro's never does, nor older Copilots'. No tag beats a false zero."""
+    return SOURCE == "claude-code" or (SOURCE != "kiro" and bool(found))
 
 
 class HookEvent(str, Enum):  # not StrEnum: macOS ships Python 3.9
@@ -237,5 +242,5 @@ def identity(git, folder):
     if email == CLOUD_GIT_EMAIL and "@" in signed_in:
         return signed_in, "claude_account"
     if "@" not in email:
-        email, source = "" if SOURCE == "kiro" else _account_email(), "claude_account"
+        email, source = _account_email() if SOURCE == "claude-code" else "", "claude_account"
     return email, source if email else "none"

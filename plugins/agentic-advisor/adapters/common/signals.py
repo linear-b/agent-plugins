@@ -1,4 +1,4 @@
-"""Grades the repo for Kiro's hooks, so the model gets the figures as context and never handles the token (Kiro's
+"""Grades the repo for Kiro's and Copilot's hooks, so the model gets the figures as context and never handles the token (Kiro's
 approve-for-me check refuses a skill that calls an API with one).
 
 Usage: signals.py <cwd> [prompt] [file] [ticket] [decision_id]   prints one "LinearB signals …" block
@@ -50,12 +50,13 @@ def ticket_key(cwd, prompt, ticket):
     return key.upper() if TICKET.fullmatch(key.upper()) else ""
 
 
-def fetch(cwd, prompt="", file="", ticket="", decision_id=""):
+def fetch(cwd, prompt="", file="", ticket="", decision_id="", effort=""):
     """(the block for the model, the task {ticket, decision_id} or None, the call as an advisor context or None)"""
 
     def block(text, task=None, call=None):
         head = f"LinearB signals (fetched by the plugin hook for {API_URL}; use these, never call the API or read a token yourself):"
-        return f"{head}\n{text}", task, call
+        level = f"\ncurrent_effort: {effort}" if effort else ""
+        return f"{head}\n{text}{level}", task, call
 
     key = api_token()
     if not key:
@@ -66,6 +67,8 @@ def fetch(cwd, prompt="", file="", ticket="", decision_id=""):
     body = {"repo_url": url}
     if re.fullmatch(r"d_[A-Za-z0-9]+", decision_id):
         body["decision_id"] = decision_id
+    if effort:
+        body["current_effort"] = effort
     ticket = ticket_key(cwd, prompt, ticket)
     if ticket:
         body["ticket_key"] = ticket

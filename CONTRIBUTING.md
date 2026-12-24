@@ -24,7 +24,7 @@ tests/agentic-advisor/            not shipped; golden/ holds a recorded session 
 
 Claude Code only delivers an update when a plugin's `version` changes, so any PR that changes what a plugin runs (hooks, skills, manifest) must:
 
-1. Bump `version` in `plugins/<plugin>/.claude-plugin/plugin.json`, the only place a version lives (SemVer: fix = patch, new behavior = minor, breaking = major).
+1. Bump `version` in `plugins/<plugin>/.claude-plugin/plugin.json`, and the same one in `.plugin/plugin.json` (Copilot's copy) when the plugin has it (SemVer: fix = patch, new behavior = minor, breaking = major).
 2. Add a `## [x.y.z] - YYYY-MM-DD` section to `plugins/<plugin>/CHANGELOG.md`.
 
 README-only and CHANGELOG-only edits don't need a bump. CI enforces this (`scripts/version-guard.sh`). After merge, the "Create Tag on Merge and Release" workflow tags `<plugin>--vX.Y.Z` and publishes a GitHub Release with that changelog section.

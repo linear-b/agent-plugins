@@ -37,6 +37,14 @@ Example: `> LinearB: api-service — Raised effort (medium → high; rework 3.4%
 
 ## Access (read first)
 
+**If your context has a block that starts `LinearB signals (fetched by the plugin hook …)`, the hook already made this call** (as on GitHub Copilot). It has `{repo, grade, evidence, decision_id}` and `current_effort`. Use it: never call the API or read a token, and skip Repo Resolution and Signal Gathering.
+
+- `current_effort` is the model's effort level, in place of `effort=` from your first Bash call.
+- `unavailable: …` is missing data, not a calm repo: grade **MEDIUM**. When it says `LINEARB_API_TOKEN not set` or the token was refused, also tell the user in one sentence to run the plugin's `adapters/copilot/save-key.sh`, or to ask their admin when `/etc/linearb/agentic-advisor.env` exists (it wins over a saved key).
+- Phase 2: the block of a held edit already grades that file. Grade your other files from the `git_facts.py` counts with the rules for a failed call; don't send them.
+
+Without that block, make the call yourself:
+
 Every signal comes from **one LinearB endpoint**, `POST /api/v1/agentic-advisor/grade`, over `curl` — no MCP connector needed. LinearB grades the repo's health, the org's incidents, the ticket and the files' git counts on its side and returns the grade with its evidence; the thresholds live there, not in this skill. The base URL defaults to `https://public-api.linearb.io`; on-prem or regional deployments override it with `LINEARB_API_URL`. Authentication is a single org-scoped token in the `LINEARB_API_TOKEN` environment variable (created in the LinearB UI: **Settings → API Tokens → Create API Token**). The token is fed to `curl` on stdin (`-H @-` plus `<<<"x-api-key: …"`), never as an argument, so it can't show up in process listings:
 
 ```bash
