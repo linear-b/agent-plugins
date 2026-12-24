@@ -250,7 +250,7 @@ def test_kiro_refreshes_inside_its_report_hook(stub, monkeypatch):
     answer(monkeypatch, {"observability": True, "effort_optimization": True})
     monkeypatch.setenv("HOME", str(stub))
     data = json.dumps({"hook_event_name": "Stop", "session_id": "sess_x", "cwd": str(stub)})
-    subprocess.run([str(PLUGIN / "kiro" / "kiro-hook.sh"), "report"], input=data, capture_output=True, text=True)
+    subprocess.run([str(PLUGIN / "adapters/kiro/kiro-hook.sh"), "report"], input=data, capture_output=True, text=True)
     assert org_settings.saved("observability") is True
     assert len(calls(stub)) == 1
 

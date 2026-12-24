@@ -1,4 +1,4 @@
-"""The base of an agent's adapter (kiro/): runs this plugin's Claude Code hooks, unchanged, on that agent's events.
+"""The base of an agent's adapter (../kiro/): runs this plugin's Claude Code hooks, unchanged, on that agent's events.
 
 An adapter converts its agent's session to a Claude-shaped transcript, renames its tools to Claude's, and answers in its
 agent's shape. It sets AGENTIC_ADVISOR_SOURCE before importing this.
@@ -14,7 +14,7 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-HOOKS = os.path.join(HERE, "..", "hooks")
+HOOKS = os.path.join(HERE, "..", "..", "hooks")
 sys.path[:0] = [HERE, HOOKS]
 import hooklib  # noqa: E402
 import org_settings  # noqa: E402

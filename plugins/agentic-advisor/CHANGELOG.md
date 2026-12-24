@@ -4,7 +4,7 @@
 
 ### Changed
 
-- Kiro: the code another agent's adapter can use too moved from `kiro/` to `shared/`. Nothing changes for users.
+- Kiro's code moved to `adapters/kiro/`, and what another agent's adapter can use too to `adapters/common/`. Nothing changes for users: `kiro/install.sh` and `~/.kiro/agentic-advisor/kiro/` still work.
 
 ## [1.17.2] - 2026-12-23
 

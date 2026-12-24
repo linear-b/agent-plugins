@@ -4,7 +4,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PLUGIN="$ROOT/plugins/agentic-advisor"
-ADAPTER="$PLUGIN/kiro/kiro-hook.sh"
+ADAPTER="$PLUGIN/adapters/kiro/kiro-hook.sh"
 SID="sess_0b5d1a2e-1111-2222-3333-444455556666"
 export LINEARB_API_URL="http://127.0.0.1:9"   # nothing listens there, should a test ever reach the real curl
 
@@ -296,7 +296,7 @@ check "shell edits: an edit cancelled with its turn doesn't hide later commands'
 teardown
 
 setup
-edit_noted_meanwhile() { PYTHONPATH="$PLUGIN/shared:$PLUGIN/hooks" python3 - "$T/race" <<'PY'
+edit_noted_meanwhile() { PYTHONPATH="$PLUGIN/adapters/common:$PLUGIN/hooks" python3 - "$T/race" <<'PY'
 import sys, threading, time
 import shell_edits
 state, late = sys.argv[1], []
@@ -397,7 +397,7 @@ teardown
 shell_setup
 sh_run "echo d >> src/app.py"
 full="$KD/$SID.full.jsonl"; mkdir -p "$full.state"; touch "$full.state/x"   # the checkpoint can't be saved
-python3 -IB "$PLUGIN/kiro/kiro_transcript.py" "$SESSION" "$full" --patches >/dev/null 2>&1
+python3 -IB "$PLUGIN/adapters/kiro/kiro_transcript.py" "$SESSION" "$full" --patches >/dev/null 2>&1
 kept_counts() { compgen -G "$KD/$SID.shell.*.json" >/dev/null && rm -rf "$full.state" "$full" && shell_total 1 0 && left_clean; }
 check "shell edits: counts survive a run that dies before saving its checkpoint" kept_counts
 teardown
@@ -871,7 +871,7 @@ for a in "\$@"; do case "\$a" in
     echo '{"decision_id":"d_'"\$n"'","repo":"widgets","grade":"MEDIUM","evidence":"rework 2.5%; ticket ABC-123: security label"}' ;;
 esac; done
 STUB
-SIG=(python3 -EsB "$KIRO_HOME/agentic-advisor/shared/signals.py")
+SIG=(python3 -EsB "$KIRO_HOME/agentic-advisor/adapters/common/signals.py")
 signals_block() {
   local o; o="$(env -u LINEARB_API_TOKEN "${SIG[@]}" "$REPO" "fix ABC-123")"
   grep -q '"repo":"widgets"' <<<"$o" && grep -q '"grade":"MEDIUM"' <<<"$o" && grep -q 'ABC-123: security' <<<"$o" \

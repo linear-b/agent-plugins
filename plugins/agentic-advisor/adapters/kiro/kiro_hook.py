@@ -16,8 +16,8 @@ import tempfile
 import time
 
 os.environ["AGENTIC_ADVISOR_SOURCE"] = "kiro"  # before hooklib reads it
-PLUGIN = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..")
-sys.path[:0] = [os.path.join(PLUGIN, "hooks"), os.path.join(PLUGIN, "shared")]
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [os.path.join(HERE, "..", "..", "hooks"), os.path.join(HERE, "..", "common")]
 import adapter  # noqa: E402
 import hooklib  # noqa: E402
 import kiro_transcript  # noqa: E402

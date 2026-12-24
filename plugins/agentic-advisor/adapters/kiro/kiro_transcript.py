@@ -18,8 +18,8 @@ import tempfile
 import time
 from urllib.parse import unquote, urlsplit
 
-PLUGIN = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..")
-sys.path[:0] = [os.path.join(PLUGIN, "hooks"), os.path.join(PLUGIN, "shared")]
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [os.path.join(HERE, "..", "..", "hooks"), os.path.join(HERE, "..", "common")]
 from session_log import LOCK_TRIES, MAX_CARRIED, new_lines, opened_pr, shell_diff  # noqa: E402
 from transcript import REJECTED as REJECTIONS  # noqa: E402
 
