@@ -4,7 +4,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PLUGIN="$ROOT/plugins/agentic-advisor"
-ADAPTER="$PLUGIN/kiro/kiro-hook.sh"
+ADAPTER="$PLUGIN/adapters/kiro/kiro-hook.sh"
 SID="sess_0b5d1a2e-1111-2222-3333-444455556666"
 export LINEARB_API_URL="http://127.0.0.1:9"   # nothing listens there, should a test ever reach the real curl
 
@@ -296,18 +296,17 @@ check "shell edits: an edit cancelled with its turn doesn't hide later commands'
 teardown
 
 setup
-edit_noted_meanwhile() { PYTHONPATH="$PLUGIN/kiro:$PLUGIN/hooks" python3 - "$T/race" <<'PY'
+edit_noted_meanwhile() { PYTHONPATH="$PLUGIN/adapters/common:$PLUGIN/hooks" python3 - "$T/race" <<'PY'
 import sys, threading, time
 import shell_edits
 state, late = sys.argv[1], []
-def slow_ends(_):  # another edit's hook starts while this one reads Kiro's log
+def slow_ends():  # another edit's hook starts while this one reads Kiro's log
     late.append(threading.Thread(target=shell_edits.note_edit, args=(state, "/late.py")))
     late[0].start()
     time.sleep(0.3)
     return [], ""
-shell_edits.edit_ends = slow_ends
 shell_edits.note_edit(state, "/early.py")
-shell_edits.forget_landed(state, "", "/")
+shell_edits.forget_landed(state, slow_ends, "/")
 late[0].join()
 sys.exit(not all(name in open(state + ".edited").read() for name in ("/early.py", "/late.py")))
 PY
@@ -345,6 +344,14 @@ LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
 await_calls 2
 write_then_append() { activity_events | jq -e '.[0].tags | .ai_lines_added == "4" and .ai_lines_deleted == "0"' >/dev/null; }
 check "activity: a whole-file write and an append run together count both" write_then_append
+teardown
+
+setup   # a source already in Kiro's shell never relabels its reports
+add_skill; add_say "$LOW"; add_edit src/app.py $'a\n' $'b\n'
+AGENTIC_ADVISOR_SOURCE=custom LINEARB_AGENTIC_ADVISOR_MODES=observability run report Stop
+await_calls 2
+still_kiro() { activity_events | jq -e '.[0].source == "kiro"' >/dev/null; }
+check "report: a source set in the shell doesn't relabel Kiro's reports" still_kiro
 teardown
 
 # Lines of a commit come from git, for the time between Kiro's records of the command's start and end.
@@ -390,7 +397,7 @@ teardown
 shell_setup
 sh_run "echo d >> src/app.py"
 full="$KD/$SID.full.jsonl"; mkdir -p "$full.state"; touch "$full.state/x"   # the checkpoint can't be saved
-python3 -IB "$PLUGIN/kiro/kiro_transcript.py" "$SESSION" "$full" --patches >/dev/null 2>&1
+python3 -IB "$PLUGIN/adapters/kiro/kiro_transcript.py" "$SESSION" "$full" --patches >/dev/null 2>&1
 kept_counts() { compgen -G "$KD/$SID.shell.*.json" >/dev/null && rm -rf "$full.state" "$full" && shell_total 1 0 && left_clean; }
 check "shell edits: counts survive a run that dies before saving its checkpoint" kept_counts
 teardown
@@ -864,7 +871,7 @@ for a in "\$@"; do case "\$a" in
     echo '{"decision_id":"d_'"\$n"'","repo":"widgets","grade":"MEDIUM","evidence":"rework 2.5%; ticket ABC-123: security label"}' ;;
 esac; done
 STUB
-SIG=(python3 -EsB "$KIRO_HOME/agentic-advisor/kiro/signals.py")
+SIG=(python3 -EsB "$KIRO_HOME/agentic-advisor/adapters/common/signals.py")
 signals_block() {
   local o; o="$(env -u LINEARB_API_TOKEN "${SIG[@]}" "$REPO" "fix ABC-123")"
   grep -q '"repo":"widgets"' <<<"$o" && grep -q '"grade":"MEDIUM"' <<<"$o" && grep -q 'ABC-123: security' <<<"$o" \

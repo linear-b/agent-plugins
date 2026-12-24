@@ -183,7 +183,7 @@ def test_a_health_send_that_may_still_succeed_is_due_again(box, monkeypatch, cod
 
 
 def test_otlp_outcomes_become_codes():
-    sys.path.insert(0, str(HOOKS.parent / "kiro"))
+    sys.path.insert(0, str(HOOKS.parent / "adapters/kiro"))
     import otlp
 
     assert otlp._reason("HTTP 404") == "http_404"

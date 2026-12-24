@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.17.3] - 2026-12-23
+
+### Changed
+
+- Kiro's code moved to `adapters/kiro/`, and what another agent's adapter can use too to `adapters/common/`. Nothing changes for users: `kiro/install.sh` and `~/.kiro/agentic-advisor/kiro/` still work.
+
 ## [1.17.2] - 2026-12-23
 
 ### Fixed

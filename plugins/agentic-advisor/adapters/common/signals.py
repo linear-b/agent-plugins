@@ -15,25 +15,26 @@ import time
 import uuid
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "hooks"))
 from events import API_URL  # noqa: E402
 from hooklib import TICKET, git, note, remote_url, token  # noqa: E402
 from skill_facts import CURL_ERROR, received  # noqa: E402
 
-GIT_FACTS = os.path.join(HERE, "..", "skills", "agentic-advisor", "git_facts.py")
+GIT_FACTS = os.path.join(HERE, "..", "..", "skills", "agentic-advisor", "git_facts.py")
 SSH_PORT = re.compile(r"^(ssh://git@(?:\[[^]]*\]|[^:/]*)):\d*/")
 MAX_EVIDENCE = 1500
 TIMEOUT_S = 6  # with the prompt's settings fetch (2.5s) and git_facts.py (~0.5s), stays inside Kiro's 10s
 
 
 def api_token():
-    """The shell's token, else the one saved by install.sh --token."""
+    """The shell's token, else the one saved by Kiro's install.sh --token."""
     return token() or saved("token")
 
 
 def saved(name):
+    """What Kiro's install.sh saved."""
     try:
-        with open(os.path.join(HERE, name)) as f:
+        with open(os.path.join(HERE, "..", "kiro", name)) as f:
             return f.read().strip()
     except OSError:
         return ""

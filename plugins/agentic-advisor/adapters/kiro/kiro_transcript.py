@@ -10,19 +10,17 @@ resumes by byte offset (coding_activity.py) never sees earlier records change.
 import contextlib
 import difflib
 import fcntl
-import glob
-import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
 import time
 from urllib.parse import unquote, urlsplit
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "hooks"))
-from shell_command import ShellCommand  # noqa: E402
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path[:0] = [os.path.join(HERE, "..", "..", "hooks"), os.path.join(HERE, "..", "common")]
+from session_log import LOCK_TRIES, MAX_CARRIED, new_lines, opened_pr, shell_diff  # noqa: E402
 from transcript import REJECTED as REJECTIONS  # noqa: E402
 
 # Kiro tool name -> the Claude one the scripts check; others are dropped.
@@ -50,10 +48,6 @@ TOOLS = {
 REJECT = ("reject", "always-reject")
 HOOK_DENIED = "intercepted by PreToolUse hooks"
 REJECTED = REJECTIONS[0]  # as Claude Code words it
-PR_URL = re.compile(r"^https?://\S+/pull/\d+\s*$", re.M)  # alone on its line, as `gh pr create` prints it
-PR_EXISTS = re.compile(r"a pull request for branch .* already exists")
-# No PR, or another command that can print a PR's URL alone on its line.
-NOT_OPENED = re.compile(r"\sgh\s+pr\s+(?:view|list)\b[^;&|\n]*\s(?:-q|--jq|-t|--template)\b|\s--dry-run\b")
 
 
 def _mcp_servers(lines):
@@ -196,42 +190,12 @@ def _before_edit(session_dir, cp, at, roots=()):
         return False
 
 
-def _opened_pr(command, output):
-    """`gh pr create` prints the new PR's URL; when there already is one, it says so and prints that one's.
-    The IDE can log a failed command as a success, so the output decides. Unclear counts as no."""
-    code = ShellCommand(command).code
-    if not ShellCommand.PR_CREATE.search(code) or NOT_OPENED.search(" " + code):
-        return False
-    return bool(PR_URL.search(output)) and not PR_EXISTS.search(output)
-
-
 def _branch(cwd):
     try:
         out = subprocess.run(["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, timeout=3)
     except (OSError, subprocess.SubprocessError):
         return ""
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() != "HEAD" else ""
-
-
-def command_hash(command):
-    return hashlib.sha256(command.encode("utf-8", "replace")).hexdigest()[:16]
-
-
-def _shell_edits(prefix, command, used):
-    """The line changes shell_edits.py counted for this command's earliest unread run, as a Claude diff, and its time.
-    Its file is added to `used`, to delete once this run is saved."""
-    for path in sorted(glob.glob(f"{glob.escape(prefix)}.*.{command_hash(command)}.json")):
-        if path in used:
-            continue
-        used.append(path)
-        try:
-            with open(path) as f:
-                files = json.load(f)
-            at = int(path[len(prefix) + 1 :].split(".")[0])
-            return [{"filePath": e["filePath"], "hunks": [{"lines": ["+"] * e["added"] + ["-"] * e["deleted"]}]} for e in files], at
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-    return [], 0
 
 
 def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch="", sidechain=False, after="", shell="", used=None, roots=(), reviewed=None, rewritten=None):
@@ -306,11 +270,11 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
             out = {**base, "type": "user", "message": {"role": "user", "content": [result]}}
             name, args = calls[tid][:2]
             if shell and name == "Bash":  # a failed command may have edited files too
-                files, at = _shell_edits(shell, str(args.get("command") or ""), used)
+                files, at = shell_diff(shell, str(args.get("command") or ""), used)
                 rewritten.update((os.path.realpath(f["filePath"]), at) for f in files)
                 if files:
                     out["toolUseResult"] = {"bashEditDiff": {"files": files}}
-            if ok and patches and name == "Bash" and _opened_pr(str(args.get("command") or ""), text):
+            if ok and patches and name == "Bash" and opened_pr(str(args.get("command") or ""), text):
                 out.setdefault("toolUseResult", {})["gitOperation"] = {"pr": {"action": "created"}}
             path = p.get("filePath") or args.get("path") or args.get("file_path")  # the IDE's result has no filePath
             if ok and patches and name in ("Edit", "Write") and path:
@@ -331,10 +295,6 @@ def convert(lines, session_dir, cwd, session_id, patches, calls, done, branch=""
             yield {**base, "type": "user", "message": {"role": "user", "content": stop}}
 
 
-MAX_CARRIED = 500  # tool calls remembered across runs; one still open after that many is dropped
-LOCK_TRIES = 30  # x 0.1s waiting for a parallel hook converting the same session
-
-
 def _sources(session_dir):
     """The main session file, then each subagent's (Kiro keeps them in sub-executions/)."""
     subs = os.path.join(session_dir, "sub-executions")
@@ -349,7 +309,7 @@ def edit_ends(source):
     """([(path, time)] of each edit that ended, well or not, in the main session and its subagents; the last turn's end)."""
     paths, ends, turn_end, folder = {}, {}, "", os.path.dirname(source)
     for name in _sources(folder):
-        for raw in _new_lines(os.path.join(folder, name), 0)[0]:
+        for raw in new_lines(os.path.join(folder, name), 0)[0]:
             try:
                 rec = json.loads(raw)
                 p = rec["payload"]
@@ -383,18 +343,6 @@ def _load_state(path, out, session_dir):
     return {}, {}, {}, {}, set(), {}  # no state, or our own output was cut: rebuild from the start
 
 
-def _new_lines(path, offset):
-    """Complete lines from offset on -> (lines, new offset). Kiro may be mid-write on the last one."""
-    try:
-        with open(path, "rb") as f:
-            f.seek(offset)
-            data = f.read()
-    except OSError:
-        return [], offset
-    end = data.rfind(b"\n") + 1
-    return data[:end].decode("utf-8", "replace").split("\n")[:-1], offset + end
-
-
 def main(argv):
     if len(argv) < 3:
         return 1
@@ -425,7 +373,7 @@ def main(argv):
         chunk, used = [], []
         for name in _sources(session_dir):
             start = offsets.get(name, 0)
-            lines, offsets[name] = _new_lines(os.path.join(session_dir, name), start)
+            lines, offsets[name] = new_lines(os.path.join(session_dir, name), start)
             records = convert(lines, session_dir, cwd, os.path.basename(session_dir), patches, calls, done,
                               branch, sidechain=name != "messages.jsonl", after=last.get(name, "") if start == 0 else "",
                               shell=shell, used=used, roots=roots, reviewed=reviewed, rewritten=rewritten)

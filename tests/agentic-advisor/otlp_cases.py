@@ -8,7 +8,7 @@ import mini_pytest as pytest  # first: it puts the hooks on sys.path
 
 import sys  # noqa: E402
 
-sys.path.insert(0, str(pytest.HOOKS.parent / "kiro"))
+sys.path.insert(0, str(pytest.HOOKS.parent / "adapters/kiro"))
 import otlp  # noqa: E402
 
 KEY = "lb_agentic_0123456789abcdef"
