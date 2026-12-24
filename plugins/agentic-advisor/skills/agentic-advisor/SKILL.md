@@ -82,12 +82,19 @@ key="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
 One call grades the repo's health (rework, unreviewed merges), the org's incidents and the ticket. **If the prompt already names the files you'll edit, run `git_facts.py` on them (phase 2) before this call and send `$facts` in it: one call, one verdict, no second call.** Otherwise leave `$facts` empty now and send the files later in phase 2. `$effort` is the `effort=` value from your first Bash call:
 
 ```bash
-body="$(jq -cn --arg u "$url" --arg k "$key" --arg e "$effort" --arg f "${facts:-}" --arg d "${decision_id:-}" '{repo_url: $u}
-  + (if $d == "" then {} else {decision_id: $d} end)
-  + (if $k == "" then {} else {ticket_key: $k} end) + (if $e == "" then {} else {current_effort: $e} end)
-  + (if $f == "" then {} else ($f | fromjson) as $g | {files: [$g.files[].path], git: $g} end)')"
+body="$(python3 -I -c 'import json, sys
+url, key, effort, facts, decision = sys.argv[1:]
+body = {"repo_url": url, "decision_id": decision, "ticket_key": key, "current_effort": effort}
+if facts:
+    git = json.loads(facts)
+    body.update(files=[f["path"] for f in git["files"]], git=git)
+print(json.dumps({k: v for k, v in body.items() if v != ""}))' "$url" "$key" "$effort" "${facts:-}" "${decision_id:-}")"
 curl -fsS -m 15 "${AUTH[@]}" <<<"x-api-key: ${LINEARB_API_TOKEN}" -X POST "$LB/api/v1/agentic-advisor/grade" -d "$body" \
-  | jq -c '{decision_id, repo, grade, evidence}'
+  | python3 -I -c 'import json, sys
+answer = sys.stdin.buffer.read()
+if answer:
+    answer = json.loads(answer)
+    print(json.dumps({k: answer.get(k) for k in ("decision_id", "repo", "grade", "evidence")}))'
 ```
 
 - `grade` (LOW/MEDIUM/HIGH) is the repo-health axis — repo, incidents and ticket combined, plus the files when sent — and `evidence` names what drove it, with the real figures. Use `repo` as the repo name in the verdict (fall back to the remote's name when it's null).

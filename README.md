@@ -119,7 +119,7 @@ See the [plugin README](plugins/agentic-advisor) for triggers, the full grading 
 
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) with plugin support, or [Kiro](https://kiro.dev) (CLI or IDE, V3 engine)
 - A [LinearB](https://linearb.io) account and an API token (`LINEARB_API_TOKEN`): a LinearB Agentic Advisor key, created as in the [quick start](#quick-start), or a general org API token
-- `git`, `curl`, `jq` and Python 3.9 or newer (`python3`) on your `PATH`, on macOS or Linux (on Windows, use WSL)
+- `git`, `curl` and Python 3.9 or newer (`python3`) on your `PATH`, on macOS or Linux (on Windows, use WSL). Kiro's installer also needs `jq`
 
 ## Configuration
 

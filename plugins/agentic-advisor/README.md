@@ -124,7 +124,7 @@ Counts only: never file paths, code, diffs or prompts. Every field: [telemetry r
 ## Requirements
 
 - `LINEARB_API_TOKEN` (without it, the skill works at MEDIUM).
-- Python 3.9+ as `python3`, plus `git`, `curl` and `jq`, on `PATH`. Without Python the hooks do nothing.
+- Python 3.9+ as `python3`, plus `git` and `curl`, on `PATH` (and `jq` to run Kiro's `install.sh`). Without Python the hooks do nothing.
 - macOS or Linux (on Windows, use WSL). No MCP connector needed.
 
 ## Opting out

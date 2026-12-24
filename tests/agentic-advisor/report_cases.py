@@ -583,15 +583,64 @@ def test_every_grade_call_in_one_command_is_reported(box):
     ]
 
 
-def test_the_grade_command_the_skill_shows_is_recognized():
+def grade_block():
+    """The skill's grade call, as SKILL.md shows it."""
     skill = (HOOKS.parent / "skills" / "agentic-advisor" / "SKILL.md").read_text()
     [block] = [b for b in skill.split("```") if "agentic-advisor/grade" in b and b.startswith("bash")]
+    return block
+
+
+def test_the_grade_command_the_skill_shows_is_recognized():
+    block = grade_block()
     for command in (
         block,
         'out="$(' + block.split("\n", 1)[1] + ')"',
         "if curl \\\n -X POST $LB/api/v1/agentic-advisor/grade",
     ):
         assert skill_facts.GRADE_CALL.search(command), command
+
+
+FACTS = '{"complete":true,"files":[{"path":"a \\"b\\".py","commits":3}]}'
+
+
+@pytest.mark.parametrize(
+    "shell, answer, given, sent, shown",
+    [
+        ("bash", '{"evidence":"é","grade":"LOW","decision_id":"d_1","repo":null,"x":1}', {"facts": FACTS, "decision_id": "d_0"},
+         {"decision_id": "d_0", "files": ['a "b".py'], "git": json.loads(FACTS)},
+         {"decision_id": "d_1", "repo": None, "grade": "LOW", "evidence": "é"}),
+        ("zsh", '{"decision_id":"d_1"}', {"key": "ABC-1", "effort": "high"}, {"ticket_key": "ABC-1", "current_effort": "high"},
+         {"decision_id": "d_1", "repo": None, "grade": None, "evidence": None}),
+        ("bash", "", {}, {}, None),  # curl failed: its own error only, and a failed command
+        ("bash", "<html>", {}, {}, None),
+    ],
+)  # fmt: skip
+def test_the_skills_grade_call_works_without_jq(tmp_path, shell, answer, given, sent, shown):
+    """The block as the skill shows it, from a repo whose own json.py must not run."""
+    if not shutil.which(shell):
+        return
+    block = grade_block()
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "json.py").write_text("raise SystemExit('the repo ran')")
+    (tmp_path / "answer").write_text(answer)
+    fail = "echo 'curl: (22) The requested URL returned error: 503' >&2; exit 22" if not answer else ""
+    stubs = {
+        "curl": f"for a; do last=$a; done; printf %s \"$last\" > '{tmp_path}/body'; cat '{tmp_path}/answer'; {fail}",
+        "jq": "exit 127",
+    }
+    for name, code in stubs.items():
+        (tmp_path / "bin" / name).write_text(f"#!/bin/sh\n{code}\n")
+        (tmp_path / "bin" / name).chmod(0o755)
+    settings = {"url": "https://github.com/acme/w.git", "key": "", "effort": "", "LB": "http://127.0.0.1:9", **given}
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "LINEARB_API_TOKEN": "t", **settings}
+    env["LC_ALL"] = "en_US.ISO8859-1"  # the answer is UTF-8 whatever the locale
+    command = "set -o pipefail; AUTH=(-H @-)\n" + block.split("\n", 1)[1]
+    out = subprocess.run([shell, "-c", command], capture_output=True, text=True, env=env, cwd=tmp_path)
+    assert json.loads((tmp_path / "body").read_text()) == {"repo_url": settings["url"], **sent}
+    assert (out.returncode == 0) is (shown is not None), out.stderr
+    assert (json.loads(out.stdout) if out.stdout else None) == shown
+    if not answer:
+        assert out.returncode == 22 and "Traceback" not in out.stderr
 
 
 def test_turn_and_tool_events_are_sent_once_and_only_when_turned_on(box):
