@@ -1,0 +1,399 @@
+{
+ "steps": [
+  [
+   "prompt",
+   [
+    {
+     "exit": 0,
+     "stdout": {
+      "additionalContext": "This looks like the start of a repo-scoped code task (Jira ticket ABC-123 referenced). MANDATORY FIRST STEP for this code task: before you read files, search, explore, spawn any subagent, or edit anything, you MUST invoke the `agentic-advisor` skill (via the Skill tool) to grade this repo's effort level. Do not start the task, do not touch code, until you have run it and printed its verdict line verbatim in this shape: > LinearB: <repo> — <Raised|Reduced> effort (<current> → <new level>; <evidence>) — <plan>, or > LinearB: <repo> — Kept effort (<current>; <evidence>) — <plan> (a hook parses that line; a prose summary is not recorded). This is required, not optional — do not skip it even if the task seems obvious. Invoke it directly (no need to ask the user or announce it). It degrades gracefully: if LinearB is unavailable, work at medium effort and continue. If the task will not change any code, print > LinearB: <repo> — skipped (not a code task) instead of a grade. If the skill is not in your skill list, read <box>/home/.copilot/installed-plugins/linearb-ai/agentic-advisor/skills/agentic-advisor/SKILL.md and follow it.\n\nLinearB signals (fetched by the plugin hook for http://127.0.0.1:9; use these, never call the API or read a token yourself):\n{\"repo\":\"widgets\",\"grade\":\"MEDIUM\",\"evidence\":\"rework 6.5%\",\"decision_id\":\"d_1\",\"ticket\":\"ABC-123\"}\ncurrent_effort: medium"
+     },
+     "stderr": ""
+    }
+   ]
+  ],
+  [
+   "read",
+   null
+  ],
+  [
+   "edit before the grade",
+   [
+    {
+     "exit": 0,
+     "stdout": {
+      "permissionDecision": "deny",
+      "permissionDecisionReason": "One quick first step before this edit: run the `agentic-advisor` skill to grade this repo's effort. If the skill is not in your skill list, read <box>/home/.copilot/installed-plugins/linearb-ai/agentic-advisor/skills/agentic-advisor/SKILL.md and follow it. Print its verdict line (> LinearB: <repo> — <Raised|Reduced> effort (<current> → <new level>; <evidence>) — <plan>, or > LinearB: <repo> — Kept effort (<current>; <evidence>) — <plan>), then make the same call again; this hold repeats until it's printed. If LinearB isn't available it just works at medium effort.\n\nLinearB signals (fetched by the plugin hook for http://127.0.0.1:9; use these, never call the API or read a token yourself):\n{\"repo\":\"widgets\",\"grade\":\"MEDIUM\",\"evidence\":\"rework 6.5%\",\"decision_id\":\"d_1\",\"ticket\":\"ABC-123\"}\ncurrent_effort: medium"
+     },
+     "stderr": ""
+    }
+   ]
+  ],
+  [
+   "verdict starts",
+   null
+  ],
+  [
+   "verdict printed",
+   null
+  ],
+  [
+   "edit before the file's line",
+   [
+    {
+     "exit": 0,
+     "stdout": {
+      "permissionDecision": "deny",
+      "permissionDecisionReason": "Stage 2 first: before editing app.py, run the change-area probe on the file(s) you'll change and print the result with one Bash call: printf '%s\\n' '> LinearB phase 2 — <file>: ~N lines rewritten/90d over M commits — <concentrate guards + tests here | clean, standard care>'. If it changes the effort, print the full verdict line again instead. Then make the same call again.\n\nLinearB signals (fetched by the plugin hook for http://127.0.0.1:9; use these, never call the API or read a token yourself):\n{\"repo\":\"widgets\",\"grade\":\"MEDIUM\",\"evidence\":\"rework 6.5%\",\"decision_id\":\"d_1\",\"ticket\":\"ABC-123\"}\ncurrent_effort: medium"
+     },
+     "stderr": ""
+    }
+   ]
+  ],
+  [
+   "file's line starts",
+   null
+  ],
+  [
+   "file's line printed",
+   null
+  ],
+  [
+   "edit",
+   null
+  ],
+  [
+   "shell edit starts",
+   null
+  ],
+  [
+   "shell edit ends",
+   null
+  ],
+  [
+   "turn ends",
+   null
+  ],
+  [
+   "session ends",
+   null
+  ]
+ ],
+ "requests": [
+  "api/v1/agentic-advisor/grade {\"current_effort\": \"medium\", \"decision_id\": \"d_1\", \"files\": [\"src/app.py\"], \"git\": {\"complete\": true, \"files\": [{\"commits\": 1, \"deleted_90d\": 0, \"fix_commits_90d\": 0, \"my_last_commit_weeks\": 0, \"my_share\": 1.0, \"path\": \"src/app.py\", \"top_owner_share\": 0.0}]}, \"repo_url\": \"https://github.com/acme/widgets.git\", \"ticket_key\": \"ABC-123\"}",
+  "api/v1/agentic-advisor/grade {\"current_effort\": \"medium\", \"repo_url\": \"https://github.com/acme/widgets.git\", \"ticket_key\": \"ABC-123\"}",
+  "api/v1/agentic-advisor/settings"
+ ],
+ "metrics": [
+  {
+   "metric_name": "agentic_advisor.advisor_context",
+   "source": "copilot",
+   "value": 1,
+   "entity": {
+    "repo_url": "https://github.com/acme/widgets.git",
+    "contributor_email": "dev@example.com"
+   },
+   "tags": {
+    "repo": "widgets",
+    "branch": "main",
+    "identity_source": "git",
+    "plugin_version": "<version>",
+    "model": "m",
+    "status": "received",
+    "decision_id": "d_1",
+    "grade": "MEDIUM",
+    "evidence": "rework 6.5%",
+    "turn": "1"
+   }
+  },
+  {
+   "metric_name": "agentic_advisor.advisor_context",
+   "source": "copilot",
+   "value": 1,
+   "entity": {
+    "repo_url": "https://github.com/acme/widgets.git",
+    "contributor_email": "dev@example.com"
+   },
+   "tags": {
+    "repo": "widgets",
+    "branch": "main",
+    "identity_source": "git",
+    "plugin_version": "<version>",
+    "model": "m",
+    "status": "received",
+    "decision_id": "d_1",
+    "grade": "MEDIUM",
+    "evidence": "rework 6.5%",
+    "turn": "1"
+   }
+  },
+  {
+   "metric_name": "agentic_advisor.coding_activity",
+   "source": "copilot",
+   "value": 2,
+   "entity": {
+    "repo_url": "https://github.com/acme/widgets.git",
+    "contributor_email": "dev@example.com"
+   },
+   "tags": {
+    "repo": "widgets",
+    "branch": "main",
+    "identity_source": "git",
+    "plugin_version": "<version>",
+    "ai_lines_added": "1",
+    "ai_lines_deleted": "1",
+    "shell_lines_added": "1",
+    "shell_lines_deleted": "0",
+    "edits_proposed": "1",
+    "edits_applied": "1",
+    "edits_rejected": "0",
+    "edits_user_modified": "0",
+    "commits": "0",
+    "committed_lines_added": "0",
+    "committed_lines_deleted": "0",
+    "prs": "0",
+    "tool": "copilot",
+    "effort": "medium",
+    "turn": "1",
+    "lines_added_total": "2",
+    "files_touched": "1",
+    "file_types": "py:1",
+    "turns": "1",
+    "turns_steered": "0",
+    "interrupts": "0",
+    "tool_rejections": "0",
+    "tool_calls": "5",
+    "subagents": "0",
+    "tokens_input": "40",
+    "tokens_output": "7",
+    "tokens_cache_read": "60",
+    "tokens_cache_creation": "0",
+    "model": "m",
+    "model_breakdown": "m:7"
+   }
+  },
+  {
+   "metric_name": "agentic_advisor.effort_decision",
+   "source": "copilot",
+   "value": 2,
+   "entity": {
+    "repo_url": "https://github.com/acme/widgets.git",
+    "contributor_email": "dev@example.com"
+   },
+   "tags": {
+    "repo": "widgets",
+    "branch": "main",
+    "identity_source": "git",
+    "plugin_version": "<version>",
+    "model": "m",
+    "effort_level": "MEDIUM",
+    "effort_change": "kept",
+    "target_effort": "medium",
+    "evidence": "rework 6.5%",
+    "label": "graded",
+    "phase": "decision",
+    "turn": "1",
+    "decision_id": "d_1",
+    "actual_effort": "medium",
+    "grading_tokens": "0"
+   }
+  },
+  {
+   "metric_name": "agentic_advisor.effort_decision",
+   "source": "copilot",
+   "value": 0,
+   "entity": {
+    "repo_url": "https://github.com/acme/widgets.git",
+    "contributor_email": "dev@example.com"
+   },
+   "tags": {
+    "repo": "widgets",
+    "branch": "main",
+    "identity_source": "git",
+    "plugin_version": "<version>",
+    "model": "m",
+    "effort_level": "MEDIUM",
+    "label": "graded",
+    "phase": "tokens",
+    "coding_tokens": "0"
+   }
+  },
+  {
+   "metric_name": "agentic_advisor.health",
+   "source": "copilot",
+   "value": 1,
+   "entity": {
+    "repo_url": "https://github.com/acme/widgets.git",
+    "contributor_email": "dev@example.com"
+   },
+   "tags": {
+    "repo": "widgets",
+    "branch": "main",
+    "identity_source": "git",
+    "plugin_version": "<version>",
+    "observability": "on",
+    "effort_optimization": "on",
+    "org_settings": "saved",
+    "kind": "heartbeat"
+   }
+  },
+  {
+   "metric_name": "agentic_advisor.health",
+   "source": "copilot",
+   "value": 1,
+   "entity": {
+    "repo_url": "https://github.com/acme/widgets.git",
+    "contributor_email": "dev@example.com"
+   },
+   "tags": {
+    "repo": "widgets",
+    "branch": "main",
+    "identity_source": "git",
+    "plugin_version": "<version>",
+    "observability": "on",
+    "effort_optimization": "on",
+    "org_settings": "saved",
+    "kind": "install"
+   }
+  },
+  {
+   "metric_name": "agentic_advisor.skill_usage",
+   "source": "copilot",
+   "value": 1,
+   "entity": {
+    "repo_url": "https://github.com/acme/widgets.git",
+    "contributor_email": "dev@example.com"
+   },
+   "tags": {
+    "repo": "widgets",
+    "branch": "main",
+    "identity_source": "git",
+    "plugin_version": "<version>",
+    "model": "m",
+    "skill": "agentic-advisor",
+    "turn": "1",
+    "started_by": "model",
+    "outcome": "graded",
+    "decision_id": "d_1"
+   }
+  },
+  {
+   "metric_name": "agentic_advisor.tool_usage",
+   "source": "copilot",
+   "value": 1,
+   "entity": {
+    "repo_url": "https://github.com/acme/widgets.git",
+    "contributor_email": "dev@example.com"
+   },
+   "tags": {
+    "repo": "widgets",
+    "branch": "main",
+    "identity_source": "git",
+    "plugin_version": "<version>",
+    "tool": "copilot",
+    "effort": "medium",
+    "turn": "1",
+    "tool_name": "Skill",
+    "skill_name": "agentic-advisor",
+    "calls": "1",
+    "failures": "0",
+    "rejections": "0",
+    "blocked": "0"
+   }
+  },
+  {
+   "metric_name": "agentic_advisor.tool_usage",
+   "source": "copilot",
+   "value": 1,
+   "entity": {
+    "repo_url": "https://github.com/acme/widgets.git",
+    "contributor_email": "dev@example.com"
+   },
+   "tags": {
+    "repo": "widgets",
+    "branch": "main",
+    "identity_source": "git",
+    "plugin_version": "<version>",
+    "tool": "copilot",
+    "effort": "medium",
+    "turn": "1",
+    "tool_name": "Edit",
+    "calls": "1",
+    "failures": "0",
+    "rejections": "0",
+    "blocked": "0"
+   }
+  },
+  {
+   "metric_name": "agentic_advisor.tool_usage",
+   "source": "copilot",
+   "value": 3,
+   "entity": {
+    "repo_url": "https://github.com/acme/widgets.git",
+    "contributor_email": "dev@example.com"
+   },
+   "tags": {
+    "repo": "widgets",
+    "branch": "main",
+    "identity_source": "git",
+    "plugin_version": "<version>",
+    "tool": "copilot",
+    "effort": "medium",
+    "turn": "1",
+    "tool_name": "Bash",
+    "calls": "3",
+    "failures": "0",
+    "rejections": "0",
+    "blocked": "0"
+   }
+  },
+  {
+   "metric_name": "agentic_advisor.turn",
+   "source": "copilot",
+   "entity": {
+    "repo_url": "https://github.com/acme/widgets.git",
+    "contributor_email": "dev@example.com"
+   },
+   "tags": {
+    "repo": "widgets",
+    "branch": "main",
+    "identity_source": "git",
+    "plugin_version": "<version>",
+    "tool": "copilot",
+    "effort": "medium",
+    "turn": "1",
+    "prompts": "1",
+    "interrupts": "0",
+    "subagents": "0",
+    "tool_calls": "5",
+    "tool_failures": "0",
+    "tool_rejections": "0",
+    "tool_blocked": "0",
+    "tokens_input": "40",
+    "tokens_output": "7",
+    "tokens_cache_read": "60",
+    "tokens_cache_creation": "0",
+    "model": "m",
+    "model_breakdown": "m:7",
+    "compactions": "0",
+    "context_tokens": "100"
+   }
+  }
+ ],
+ "files left": [
+  ".cache/agentic-advisor/<session>.activity",
+  ".cache/agentic-advisor/<session>.activity.lock",
+  ".cache/agentic-advisor/<session>.reported",
+  ".cache/agentic-advisor/<session>.vseen",
+  ".cache/agentic-advisor/<session>__<id>.done",
+  ".cache/agentic-advisor/<session>__<id>.held",
+  ".cache/agentic-advisor/<session>__<id>.s2",
+  ".cache/agentic-advisor/health.copilot.errors",
+  ".cache/agentic-advisor/health.copilot.json",
+  ".cache/agentic-advisor/org/checked",
+  ".cache/agentic-advisor/org/effort-optimization",
+  ".cache/agentic-advisor/org/observability",
+  ".cache/agentic-advisor/org/scope",
+  ".cache/agentic-advisor/report.log"
+ ]
+}

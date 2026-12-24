@@ -75,8 +75,8 @@ class Adapter(adapter.Adapter):
             return self.report()
         if self.tool == "Skill":
             return self.on_skill()
-        self.trigger()
-        if self.tool in ("Edit", "Write"):
+        held = self.trigger()
+        if self.tool in ("Edit", "Write") and not held:  # a held edit never runs beside a shell command
             self.count_shell_edits("edit")
 
     def edit_ends(self):
@@ -115,9 +115,11 @@ class Adapter(adapter.Adapter):
         self.hook("health")  # last: it reports this turn's failures too
 
     def trigger(self):
+        """Whether the call is held."""
         answer = self.hook("trigger")
         if answer.get("permissionDecision") == "deny":
-            return self.answer(self.held(answer), "permissionDecisionReason", permissionDecision="deny")
+            self.answer(self.held(answer), "permissionDecisionReason", permissionDecision="deny")
+            return True
         if self.event == HookEvent.PROMPT:
             nudge, prompt = answer.get("additionalContext") or "", str(self.data.get("prompt") or "")
             return self.answer(self.on_prompt(nudge, prompt), "additionalContext")
