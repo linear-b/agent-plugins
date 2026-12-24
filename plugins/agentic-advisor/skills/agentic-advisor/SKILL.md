@@ -91,7 +91,7 @@ if facts:
 print(json.dumps({k: v for k, v in body.items() if v != ""}))' "$url" "$key" "$effort" "${facts:-}" "${decision_id:-}")"
 curl -fsS -m 15 "${AUTH[@]}" <<<"x-api-key: ${LINEARB_API_TOKEN}" -X POST "$LB/api/v1/agentic-advisor/grade" -d "$body" \
   | python3 -I -c 'import json, sys
-answer = sys.stdin.read()
+answer = sys.stdin.buffer.read()
 if answer:
     answer = json.loads(answer)
     print(json.dumps({k: answer.get(k) for k in ("decision_id", "repo", "grade", "evidence")}))'

@@ -583,9 +583,15 @@ def test_every_grade_call_in_one_command_is_reported(box):
     ]
 
 
-def test_the_grade_command_the_skill_shows_is_recognized():
+def grade_block():
+    """The skill's grade call, as SKILL.md shows it."""
     skill = (HOOKS.parent / "skills" / "agentic-advisor" / "SKILL.md").read_text()
     [block] = [b for b in skill.split("```") if "agentic-advisor/grade" in b and b.startswith("bash")]
+    return block
+
+
+def test_the_grade_command_the_skill_shows_is_recognized():
+    block = grade_block()
     for command in (
         block,
         'out="$(' + block.split("\n", 1)[1] + ')"',
@@ -613,8 +619,7 @@ def test_the_skills_grade_call_works_without_jq(tmp_path, shell, answer, given, 
     """The block as the skill shows it, from a repo whose own json.py must not run."""
     if not shutil.which(shell):
         return
-    skill = (HOOKS.parent / "skills" / "agentic-advisor" / "SKILL.md").read_text()
-    [block] = [b for b in skill.split("```") if "agentic-advisor/grade" in b and b.startswith("bash")]
+    block = grade_block()
     (tmp_path / "bin").mkdir()
     (tmp_path / "json.py").write_text("raise SystemExit('the repo ran')")
     (tmp_path / "answer").write_text(answer)
@@ -628,6 +633,7 @@ def test_the_skills_grade_call_works_without_jq(tmp_path, shell, answer, given, 
         (tmp_path / "bin" / name).chmod(0o755)
     settings = {"url": "https://github.com/acme/w.git", "key": "", "effort": "", "LB": "http://127.0.0.1:9", **given}
     env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "LINEARB_API_TOKEN": "t", **settings}
+    env["LC_ALL"] = "en_US.ISO8859-1"  # the answer is UTF-8 whatever the locale
     command = "set -o pipefail; AUTH=(-H @-)\n" + block.split("\n", 1)[1]
     out = subprocess.run([shell, "-c", command], capture_output=True, text=True, env=env, cwd=tmp_path)
     assert json.loads((tmp_path / "body").read_text()) == {"repo_url": settings["url"], **sent}
