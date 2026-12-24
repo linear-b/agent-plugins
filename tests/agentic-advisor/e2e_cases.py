@@ -357,5 +357,35 @@ def test_kiro_update_from_the_old_folders(tmp_path):
     assert not installed.exists() and not (agent.kiro / "hooks/agentic-advisor.json").exists()
 
 
+def test_kiro_counts_each_shell_command_by_its_own_lines(tmp_path):
+    agent = Kiro(tmp_path)
+    agent.says_user("add settings")
+    agent.fire("UserPromptSubmit", prompt="add settings")
+    agent.sent("/settings")  # observability is on from here
+    for command, text in (("one", "b\n"), ("two", "b\nc\nd\ne\n")):
+        agent.fire("PreToolUse", "Bash", {"command": command})
+        agent.app.write_text("a = 1\n" + text)
+        agent.fire("PostToolUse", "Bash", {"command": command}, tool_response={"stdout": ""})
+    agent.ran("two", "")  # Kiro hasn't logged the first command yet
+    agent.fire("Stop")
+    metrics = [parsed(r["data"]) for r in agent.sent("agentic_advisor.coding_activity") if r["url"].endswith("/metric")]
+    (activity,) = [m for m in metrics if m["metric_name"] == "agentic_advisor.coding_activity"]
+    assert activity["tags"]["shell_lines_added"] == "3"
+
+
+def test_kiro_deletes_old_session_copies_only(tmp_path):
+    agent = Kiro(tmp_path)
+    copies = agent.home / ".cache/agentic-advisor/kiro"
+    agent.says_user("hi")
+    agent.fire("Stop")
+    old, recent = copies / "sess_old.shell.d/objects/x", copies / "sess_recent.jsonl"
+    old.parent.mkdir(parents=True)
+    for file, days in ((old, 9), (recent, 7)):
+        file.write_text("")
+        os.utime(file, (time.time() - days * 86400,) * 2)
+    agent.fire("Stop")
+    assert recent.exists() and not old.exists()
+
+
 if __name__ == "__main__":
     pytest.main(dict(globals()))
