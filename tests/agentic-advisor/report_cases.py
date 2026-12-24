@@ -330,8 +330,8 @@ def test_both_events_agree_on_the_turn(box):
     )
     run(box)
     run(box, hook="coding_activity")
-    [activity] = events(box, 3, "coding_activity")
-    [decision] = events(box, 3, "effort_decision")
+    [activity] = events(box, 7, "coding_activity")
+    [decision] = events(box, 7, "effort_decision")
     assert activity["tags"]["turn"] == decision["tags"]["turn"] == "2"
     assert activity["timestamp"] == AT + 30_000
 
