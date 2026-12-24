@@ -130,7 +130,8 @@ def build_payloads(
             exts = Counter(_ext(f) for f in sorted(rp.files))
             tags["file_types"] = ",".join(f"{e}:{n}" for e, n in exts.most_common(10))
         # Other repos get zeros, so sums stay right and no session column is NULL.
-        tags.update(_session_tags(session, tokens) if repo == primary else {k: "0" for k in _session_tags({}, {})})
+        ours = _session_tags(session, tokens)
+        tags.update(ours if repo == primary else {k: "0" for k in ours if not k.startswith("model")})
         payloads.append(events.event(Metric.ACTIVITY, lines, now_ms or int(time.time() * 1000), url, who, branch, tags))
     return payloads
 

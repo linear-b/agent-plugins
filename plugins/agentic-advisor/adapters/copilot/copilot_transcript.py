@@ -118,6 +118,8 @@ def _results(data, call, out, shell, used):
         if ok and opened_pr(command, str(result.get("content") or "")):
             edits[0]["gitOperation"] = {"pr": {"action": "created"}}
     for i, edit in enumerate(edits):
+        if i:
+            edit["sameCall"] = True  # one call: its edit is counted once
         yield {**out, "type": "user", "message": {"role": "user", "content": [] if i else [block]}, "toolUseResult": edit}
 
 

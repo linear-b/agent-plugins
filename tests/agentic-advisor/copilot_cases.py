@@ -281,6 +281,31 @@ def test_report(box):
     assert not list(folder.glob(f"{SID}*"))  # the copy holds prompts and code
 
 
+def test_a_patch_is_one_edit_and_a_second_repo_reports_zero_tokens(box):
+    box.env["LINEARB_AGENTIC_ADVISOR_MODES"] = "observability"
+    other = box.tmp / "other"
+    box.git("init", "-q", "-b", "main", str(other))
+    box.git("remote", "add", "origin", "git@github.com:acme/other.git", at=other)
+    box.log("user.message", {"content": "fix the parser"})
+    box.log("session.usage_record", {"usage": {"model": "m", "inputTokens": 100, "outputTokens": 7}})
+    diff = "--- a{0}\n+++ b{0}\n@@ -1,1 +1,2 @@\n x\n+y\n"
+    files = [str(box.repo / name) for name in ("a.py", "b.py", "c.py")]
+    patch = "*** Begin Patch\n" + "".join(f"*** Update File: {f}\n@@\n x\n+y\n" for f in files) + "*** End Patch"
+    box.tool("p1", "apply_patch", patch, {"detailedContent": "".join(map(diff.format, files))})
+    box.tool("e1", "create", {"path": str(other / "d.py"), "file_text": "z\n"})
+    box.hook("Stop")
+    for n in range(1, 40):
+        tags = {e["tags"]["repo"]: e["tags"] for e in box.bodies("call", n) if e["metric_name"].endswith(".coding_activity")}
+        if len(tags) == 2:
+            break
+    one, two = tags["widgets"], tags["other"]
+    assert (one["edits_proposed"], one["edits_applied"], one["ai_lines_added"]) == ("1", "1", "3")
+    assert (two["edits_proposed"], two["edits_applied"]) == ("1", "1")
+    tokens = [k for k in one if k.startswith("tokens_")]
+    assert len(tokens) == 4 and one["tokens_input"] == "100" and [two.get(k) for k in tokens] == ["0"] * 4
+    assert "model" in one and not {"model", "model_breakdown"} & set(two)
+
+
 def test_no_token_tags_when_copilot_logged_none(box):
     box.env["LINEARB_AGENTIC_ADVISOR_MODES"] = "observability"
     box.log("user.message", {"content": "hi"})

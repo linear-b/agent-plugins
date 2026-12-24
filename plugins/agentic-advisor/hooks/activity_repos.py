@@ -221,7 +221,7 @@ class _Collector:
             text = result.get("content") or ""
             added = text.count("\n") + (1 if text and not text.endswith("\n") else 0)
         self.repos[repo].add_lines("ai", path, added, deleted)
-        self.repos[repo].counts["edits_applied"] += 1
+        self.repos[repo].counts["edits_applied"] += not result.get("sameCall")  # Copilot: a patch's further files
         self.repos[repo].counts["edits_user_modified"] += bool(result.get("userModified"))
 
     def _count_shell_edits(self, result):
