@@ -20,14 +20,15 @@ SAVED = ("/etc/linearb/agentic-advisor.env", os.path.expanduser("~/.config/linea
 def load_settings(paths=SAVED):
     """LINEARB_ settings saved by the company (/etc) or save-key.sh: Copilot's settings can't set variables. The
     shell's own win, then the company's."""
-    keyed = False
+    shell, keyed = os.environ.get("LINEARB_API_TOKEN"), False
     for path in paths:
         try:
             with open(path, encoding="utf-8") as f:
                 found = {name: value.strip() for name, value in SETTING.findall(f.read()) if value.strip()}
-            if keyed:  # never send one file's key to another file's address
+            key = found.get("LINEARB_API_TOKEN")
+            if keyed or (shell and key and key != shell):  # never send a key to the address saved with another one
                 found.pop("LINEARB_API_URL", None)
-            keyed = keyed or ("LINEARB_API_TOKEN" in found and not os.environ.get("LINEARB_API_TOKEN"))
+            keyed = keyed or bool(key and not shell)
             os.environ.update({name: value for name, value in found.items() if not os.environ.get(name)})
         except (OSError, ValueError):
             continue

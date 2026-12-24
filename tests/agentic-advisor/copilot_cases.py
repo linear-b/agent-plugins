@@ -221,8 +221,12 @@ def test_saved_settings(tmp_path):
     if os.path.exists("/etc/linearb/agentic-advisor.env"):
         return  # this machine's own company file would win
     assert loaded() == {"PATH": "/usr/bin:/bin", "LINEARB_API_TOKEN": "company"}  # not own's address
-    assert loaded(LINEARB_API_TOKEN="shell")["LINEARB_API_TOKEN"] == "shell"
+    company.write_text("LINEARB_API_URL=https://company.example.com\n")  # an address for every key
+    assert loaded(LINEARB_API_TOKEN="shell")["LINEARB_API_URL"] == "https://company.example.com"
     company.unlink()
+    shell = loaded(LINEARB_API_TOKEN="shell")
+    assert shell["LINEARB_API_TOKEN"] == "shell" and "LINEARB_API_URL" not in shell  # own's address is for own's key
+    assert loaded(LINEARB_API_TOKEN="own")["LINEARB_API_URL"] == "https://eu.example.com"  # the same key: its address
     assert loaded()["LINEARB_API_TOKEN"] == "own" and loaded()["LINEARB_API_URL"] == "https://eu.example.com"
 
 
@@ -304,6 +308,25 @@ def test_a_patch_is_one_edit_and_a_second_repo_reports_zero_tokens(box):
     tokens = [k for k in one if k.startswith("tokens_")]
     assert len(tokens) == 4 and one["tokens_input"] == "100" and [two.get(k) for k in tokens] == ["0"] * 4
     assert "model" in one and not {"model", "model_breakdown"} & set(two)
+
+
+def test_a_patch_over_two_repos_is_one_edit_in_each(box):
+    box.env["LINEARB_AGENTIC_ADVISOR_MODES"] = "observability"
+    other = box.tmp / "other"
+    box.git("init", "-q", "-b", "main", str(other))
+    box.git("remote", "add", "origin", "git@github.com:acme/other.git", at=other)
+    box.log("user.message", {"content": "fix the parser"})
+    files = [str(folder / name) for folder in (box.repo, other) for name in ("a.py", "b.py")]
+    patch = "*** Begin Patch\n" + "".join(f"*** Update File: {f}\n@@\n x\n+y\n" for f in files) + "*** End Patch"
+    diff = "--- a{0}\n+++ b{0}\n@@ -1,1 +1,2 @@\n x\n+y\n"
+    box.tool("p1", "apply_patch", patch, {"detailedContent": "".join(map(diff.format, files))})
+    box.hook("Stop")
+    for n in range(1, 40):
+        tags = {e["tags"]["repo"]: e["tags"] for e in box.bodies("call", n) if e["metric_name"].endswith(".coding_activity")}
+        if len(tags) == 2:
+            break
+    for repo in ("widgets", "other"):
+        assert [tags[repo][k] for k in ("edits_proposed", "edits_applied", "ai_lines_added")] == ["1", "1", "2"], repo
 
 
 def test_no_token_tags_when_copilot_logged_none(box):
