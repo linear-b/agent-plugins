@@ -47,9 +47,18 @@ from transcript import is_doc  # noqa: E402
 
 # Copilot's agents that don't change code: their spawn isn't held.
 READ_ONLY_AGENTS = {"explore", "research", "code-review", "security-review", "rubber-duck"}
-# A typed "/skill args" reaches the prompt hook as the skill's whole text, whose own words and sample ticket aren't the user's.
-TYPED = re.compile(r'The user explicitly invoked the "(/[^"\n]+)" skill\.(?:.*\n\nARGUMENTS: |.*)(.*?)\n</skill-context>\s*$', re.S)
+TYPED, TYPED_END = re.compile(r'The user explicitly invoked the "(/[^"\n]+)" skill\.'), "\n</skill-context>"
 TYPED_ADVISOR = "The user ran the `agentic-advisor` skill: grade this repo with it now, from the figures below."
+
+
+def typed_skill(prompt):
+    """(skill, arguments) of a typed "/skill args", or None. The hook gets the skill's whole text, whose own words and
+    sample ticket aren't the user's."""
+    start, text = TYPED.match(prompt), prompt.rstrip()
+    if not start or not text.endswith(TYPED_END):
+        return None
+    _, found, args = text[: -len(TYPED_END)].rpartition("\n\nARGUMENTS: ")
+    return start[1], args if found else ""
 
 
 class Session(adapter.Session):
@@ -76,10 +85,10 @@ class Adapter(adapter.Adapter):
             return self.count_shell_edits("settle") if self.tool == "Bash" else None
         if self.tool == "Bash":
             return self.count_shell_edits("mark")
-        typed = TYPED.match(str(self.data.get("prompt") or ""))
+        typed = typed_skill(str(self.data.get("prompt") or ""))
         if typed:
-            self.data["prompt"] = " ".join(typed.groups()).strip()
-        self.typed_advisor = bool(typed) and "agentic-advisor" in typed[1]
+            self.data["prompt"] = " ".join(typed).strip()
+        self.typed_advisor = bool(typed) and "agentic-advisor" in typed[0]
         if self.event in (HookEvent.STOP, HookEvent.SESSION_END):
             lock = self.report_lock()  # noqa: F841 - held until this returns
             self.payload = self.claude_payload()

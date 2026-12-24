@@ -20,7 +20,7 @@ import hooklib
 import org_settings
 from hooklib import Hook, HookEvent, git, log
 from transcript import EFFORT, GRADED, RAW_RUN, SUBAGENT_TOOLS, TYPED, blocks, is_doc, is_skill_call, is_skill_read, message
-from transcript import printed_lines, raw_lines
+from transcript import printed_lines, raw_lines, text_of
 from trigger_texts import FILE_LINE, GUIDANCE, HINT, NO_LINE, NOT_RUN, REMINDER
 
 ANSWERED = re.compile(rf"LinearB: .+ (?:{EFFORT}|skipped \(not a code task\))")
@@ -36,6 +36,7 @@ CODE_TASK = re.compile(
 READ_TOOLS = {"Read", "Grep", "Glob"}
 READ_ONLY_AGENTS = {"Explore", "Plan", "claude-code-guide", "statusline-setup"}
 MAX_HOLDS, MAX_FILE_HOLDS = 3, 2
+TYPED_RUN = {"type": "typed_run"}  # a typed /agentic-advisor, among the assistant's blocks
 
 
 class Verdict(Enum):
@@ -60,26 +61,33 @@ def skill_runs(transcript):
     if not os.path.isfile(transcript):
         return 0
     lines = raw_lines(transcript, b"agentic-advisor")
-    starts = [(rb'"role"\s*:\s*"assistant"', RAW_RUN), (rb'"role"\s*:\s*"user"', TYPED.pattern.encode())]
-    return sum(1 for line in lines if any(re.search(role, line) and re.search(start, line) for role, start in starts))
+    typed = re.compile(TYPED.pattern.encode())
+    return sum(
+        1
+        for line in lines
+        if (re.search(rb'"role"\s*:\s*"assistant"', line) and RAW_RUN.search(line))
+        or (re.search(rb'"role"\s*:\s*"user"', line) and typed.search(line) and b'"tool_result"' not in line)
+    )
 
 
 def said(transcript):
-    """The assistant's blocks that start the skill or may hold a verdict. Raises ValueError when a line can't be
-    parsed, so the caller lets the work through."""
+    """The assistant's blocks that start the skill or may hold a verdict, and a TYPED_RUN for each typed start. Raises
+    ValueError when a line can't be parsed, so the caller lets the work through."""
     found = []
     with open(transcript, "rb") as f:
         for raw in f:
             if b"agentic-advisor" in raw or b"LinearB" in raw or not raw.endswith(b"\n"):
                 msg = message(json.loads(raw))
                 content = msg.get("content") if msg.get("role") == "assistant" else None
+                if msg.get("role") == "user" and not blocks(msg.get("content"), "tool_result"):
+                    found += [TYPED_RUN] if TYPED.search(text_of(msg.get("content"))) else []
                 found += [x for kind in ("text", "tool_use") for x in blocks(content, kind)] if content else []
     return found
 
 
 def latest_run_answered(found, pattern):
     """Whether the latest run of the skill was followed by a line of this shape. True when it never ran."""
-    calls = [i for i, x in enumerate(found) if is_skill_call(x)]
+    calls = [i for i, x in enumerate(found) if x is TYPED_RUN or is_skill_call(x)]
     start = calls[-1] if calls else next((i for i, x in enumerate(found) if is_skill_read(x)), None)
     return start is None or any(pattern.search(line) for x in found[start + 1 :] for line in printed_lines(x))
 

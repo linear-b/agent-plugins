@@ -228,6 +228,13 @@ def test_another_typed_skills_text_asks_for_nothing(box):
     assert box.hook("UserPromptSubmit", prompt=prompt) == {}
 
 
+def test_a_long_prompt_that_only_starts_like_a_typed_skill_is_quick(box):
+    prompt = typed("look at ABC-12").replace("Base directory", "\n\nARGUMENTS: x" * 8000 + "Base directory") + "\nfix the parser"
+    began = time.monotonic()
+    assert "MANDATORY" in box.hook("UserPromptSubmit", prompt=prompt)["additionalContext"]
+    assert time.monotonic() - began < 8
+
+
 def test_a_typed_skills_verdict_counts(box):
     box.log("skill.invoked", {"name": "agentic-advisor", "trigger": "user-invoked"})
     box.log("user.message", {"content": "/agentic-advisor:agentic-advisor"})
