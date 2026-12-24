@@ -36,6 +36,22 @@
    ]
   ],
   [
+   "verdict starts",
+   null
+  ],
+  [
+   "verdict printed",
+   [
+    {
+     "exit": 0,
+     "stdout": {
+      "systemMessage": "> LinearB: widgets — Kept effort (medium; rework 6.5%) — focused diff."
+     },
+     "stderr": ""
+    }
+   ]
+  ],
+  [
    "edit before the file's line",
    [
     {
@@ -46,6 +62,22 @@
        "permissionDecision": "deny",
        "permissionDecisionReason": "Stage 2 first: before editing app.py, run the change-area probe on the file(s) you'll change and print the result with one Bash call: printf '%s\\n' '> LinearB phase 2 — <file>: ~N lines rewritten/90d over M commits — <concentrate guards + tests here | clean, standard care>'. If it changes the effort, print the full verdict line again instead. Then make the same call again."
       }
+     },
+     "stderr": ""
+    }
+   ]
+  ],
+  [
+   "file's line starts",
+   null
+  ],
+  [
+   "file's line printed",
+   [
+    {
+     "exit": 0,
+     "stdout": {
+      "systemMessage": "> LinearB phase 2 — app.py: ~4 lines rewritten/90d over 2 commits — tests here."
      },
      "stderr": ""
     }

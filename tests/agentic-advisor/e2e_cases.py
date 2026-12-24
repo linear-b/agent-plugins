@@ -252,15 +252,21 @@ def play(agent):
     def step(what, *event, **fields):
         steps.append([what, agent.fire(*event, **fields)])
 
+    def prints(what, line):
+        call = {"command": f"printf '%s\\n' '{line}'"}
+        step(f"{what} starts", "PreToolUse", "Bash", call)
+        step(f"{what} printed", "PostToolUse", "Bash", call, tool_response={"stdout": line})
+        agent.ran(call["command"], "")
+
     agent.says_user("fix ABC-123 in the parser")
     step("prompt", "UserPromptSubmit", prompt="fix ABC-123 in the parser")
     agent.sent("/settings")  # the org's settings are fetched in the background
     step("read", "PreToolUse", "Read", {"file_path": str(agent.app), "path": str(agent.app)})
     step("edit before the grade", "PreToolUse", "Edit", edit)
     agent.grades()
-    agent.ran(f"printf '%s\\n' '{VERDICT}'", "")
+    prints("verdict", VERDICT)
     step("edit before the file's line", "PreToolUse", "Edit", edit)
-    agent.ran(f"printf '%s\\n' '{STAGE_2}'", "")
+    prints("file's line", STAGE_2)
     step("edit", "PreToolUse", "Edit", edit)
     agent.app.write_text("a = 2\n")
     agent.edits("a = 1", "a = 2")
@@ -323,9 +329,9 @@ def recorded(agent):
     return re.sub(r"(?<![0-9a-zA-Z])[0-9a-f]{12,64}(?![0-9a-zA-Z])|\b\d{13,}\b", "<id>", found) + "\n"
 
 
-def compare(agent):
+def compare(agent, update=UPDATE):
     file, found = GOLDEN / f"{agent.name}.json", recorded(agent)
-    if UPDATE:
+    if update:
         file.write_text(found)
     if found != file.read_text():
         got = agent.tmp / "found.json"
@@ -352,7 +358,7 @@ def test_kiro_update_from_the_old_folders(tmp_path):
     token = installed / "kiro/token"
     assert token.read_text().strip() == KEY and token.stat().st_mode & 0o777 == 0o600
     assert (installed / "kiro/modes").read_text().strip() == "observability"
-    compare(agent)
+    compare(agent, update=False)  # an updated install behaves like a new one
     subprocess.run([str(installed / "kiro/install.sh"), "--uninstall"], env=agent.env, check=True, capture_output=True)
     assert not installed.exists() and not (agent.kiro / "hooks/agentic-advisor.json").exists()
 

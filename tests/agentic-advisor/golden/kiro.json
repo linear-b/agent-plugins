@@ -25,6 +25,14 @@
    ]
   ],
   [
+   "verdict starts",
+   null
+  ],
+  [
+   "verdict printed",
+   null
+  ],
+  [
    "edit before the file's line",
    [
     {
@@ -33,6 +41,14 @@
      "stderr": "Stage 2 first: before editing app.py, run the change-area probe on the file(s) you'll change and print the result with one Bash call: printf '%s\\n' '> LinearB phase 2 — <file>: ~N lines rewritten/90d over M commits — <concentrate guards + tests here | clean, standard care>'. If it changes the effort, print the full verdict line again instead. Then make the same call again.\n\nLinearB signals (fetched by the plugin hook for http://127.0.0.1:9; use these, never call the API or read a token yourself):\n{\"repo\":\"widgets\",\"grade\":\"MEDIUM\",\"evidence\":\"rework 6.5%\",\"decision_id\":\"d_1\",\"ticket\":\"ABC-123\"}\n"
     }
    ]
+  ],
+  [
+   "file's line starts",
+   null
+  ],
+  [
+   "file's line printed",
+   null
   ],
   [
    "edit",
