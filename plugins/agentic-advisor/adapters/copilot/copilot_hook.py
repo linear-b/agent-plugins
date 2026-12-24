@@ -6,9 +6,11 @@ Kiro, the hook asks LinearB for the grade, so the model never needs the key. Alw
 call when a PreToolUse hook fails.
 """
 
+import fcntl
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -40,11 +42,14 @@ sys.path[:0] = [HERE, os.path.join(HERE, "..", "..", "hooks"), os.path.join(HERE
 import adapter  # noqa: E402
 import copilot_transcript  # noqa: E402
 import hooklib  # noqa: E402
-from hooklib import HookEvent, as_dict  # noqa: E402
+from hooklib import HookEvent, as_dict, git  # noqa: E402
 from transcript import is_doc  # noqa: E402
 
 # Copilot's agents that don't change code: their spawn isn't held.
 READ_ONLY_AGENTS = {"explore", "research", "code-review", "security-review", "rubber-duck"}
+# A typed "/skill args" reaches the prompt hook as the skill's whole text, whose own words and sample ticket aren't the user's.
+TYPED = re.compile(r'The user explicitly invoked the "(/[^"\n]+)" skill\.(?:.*\n\nARGUMENTS: |.*)(.*?)\n</skill-context>\s*$', re.S)
+TYPED_ADVISOR = "The user ran the `agentic-advisor` skill: grade this repo with it now, from the figures below."
 
 
 class Session(adapter.Session):
@@ -67,18 +72,52 @@ class Adapter(adapter.Adapter):
             if os.path.exists(self.session.source):
                 break
             time.sleep(0.05)
-        if self.event == HookEvent.POST_TOOL:
-            return self.count_shell_edits("settle")
+        if self.event in (HookEvent.POST_TOOL, "PostToolUseFailure"):  # Copilot sends every tool's failure here
+            return self.count_shell_edits("settle") if self.tool == "Bash" else None
         if self.tool == "Bash":
             return self.count_shell_edits("mark")
-        self.payload = self.claude_payload()
+        typed = TYPED.match(str(self.data.get("prompt") or ""))
+        if typed:
+            self.data["prompt"] = " ".join(typed.groups()).strip()
+        self.typed_advisor = bool(typed) and "agentic-advisor" in typed[1]
         if self.event in (HookEvent.STOP, HookEvent.SESSION_END):
+            lock = self.report_lock()  # noqa: F841 - held until this returns
+            self.payload = self.claude_payload()
             return self.report()
+        self.payload = self.claude_payload()
         if self.tool == "Skill":
             return self.on_skill()
-        held = self.trigger()
-        if self.tool in ("Edit", "Write") and not held:  # a held edit never runs beside a shell command
+        if self.tool in ("Edit", "Write"):
+            return self.on_edit()
+        self.trigger()
+
+    def report_lock(self):
+        """Quitting while Stop's report runs starts SessionEnd's, which deletes the copy: it waits for its turn."""
+        path = self.session.file(".report") if self.session.copy else ""
+        lock = open(path, "a") if path else None
+        if lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        return lock
+
+    def on_edit(self):
+        """Held until each repo it edits has its verdict: a patch can edit several files."""
+        files, target = copilot_transcript.files_of(self.data.get("tool_input"), self.folder), self.payload["tool_input"]
+        for path in self.one_per_repo([path for path in files if not is_doc(path)]):
+            target["file_path"] = path
+            if self.trigger():
+                return  # a held edit never runs beside a shell command
+        for path in files:
+            target["file_path"] = path
             self.count_shell_edits("edit")
+
+    @staticmethod
+    def one_per_repo(files):
+        found = {}
+        for folder, path in {os.path.dirname(path): path for path in reversed(files)}.items():
+            while not os.path.isdir(folder) and os.path.dirname(folder) != folder:  # a new file's folder may not exist yet
+                folder = os.path.dirname(folder)
+            found[git(folder, "rev-parse", "--show-toplevel")] = path
+        return found.values()
 
     def edit_ends(self):
         return copilot_transcript.edit_ends(self.session.source)
@@ -98,9 +137,6 @@ class Adapter(adapter.Adapter):
         if self.tool:
             args = self.data.get("tool_input")
             payload["tool_name"], payload["tool_input"] = self.tool, copilot_transcript.tool_input(self.tool, args, self.folder)
-            if isinstance(args, str):  # a patch can edit several files: held for the first that isn't a doc
-                code = [path for path in copilot_transcript.PATCHED.findall(args) if not is_doc(path)]
-                payload["tool_input"].update({"file_path": copilot_transcript.in_folder(self.folder, code[0])} if code else {})
             if self.tool == "Agent" and as_dict(args).get("agent_type") in READ_ONLY_AGENTS:
                 payload["tool_input"]["subagent_type"] = "Explore"
         return payload
@@ -123,6 +159,7 @@ class Adapter(adapter.Adapter):
             return True
         if self.event == HookEvent.PROMPT:
             nudge, prompt = answer.get("additionalContext") or "", str(self.data.get("prompt") or "")
+            nudge = TYPED_ADVISOR if self.typed_advisor else nudge  # its text is already in the context
             return self.answer(self.on_prompt(nudge, prompt), "additionalContext")
         self.answer([answer.get("additionalContext") or ""], "additionalContext")
 
@@ -144,9 +181,16 @@ class Adapter(adapter.Adapter):
 
 
 def main():
+    raw = sys.stdin.buffer.read()
     try:
-        data = as_dict(json.loads(sys.stdin.buffer.read()))
+        data = as_dict(json.loads(raw))
     except ValueError:
+        return
+    if data.get("hook_event_name") == HookEvent.SESSION_END and "--detached" not in sys.argv:
+        # Copilot kills this hook ~1.5s into an interactive exit: a process of its own finishes the report and cleanup.
+        command = [sys.executable, "-EsB", os.path.realpath(__file__), "--detached"]
+        quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+        subprocess.Popen(command, stdin=subprocess.PIPE, start_new_session=True, **quiet).communicate(raw)
         return
     Adapter(data).run()
 

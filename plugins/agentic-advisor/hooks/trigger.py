@@ -19,7 +19,7 @@ from enum import Enum
 import hooklib
 import org_settings
 from hooklib import Hook, HookEvent, git, log
-from transcript import EFFORT, GRADED, RAW_RUN, SUBAGENT_TOOLS, blocks, is_doc, is_skill_call, is_skill_read, message
+from transcript import EFFORT, GRADED, RAW_RUN, SUBAGENT_TOOLS, TYPED, blocks, is_doc, is_skill_call, is_skill_read, message
 from transcript import printed_lines, raw_lines
 from trigger_texts import FILE_LINE, GUIDANCE, HINT, NO_LINE, NOT_RUN, REMINDER
 
@@ -56,11 +56,12 @@ def deny(reason):
 
 
 def skill_runs(transcript):
-    """How many assistant lines start the skill, told without parsing them."""
+    """How many lines start the skill, the agent's or a typed /agentic-advisor, told without parsing them."""
     if not os.path.isfile(transcript):
         return 0
     lines = raw_lines(transcript, b"agentic-advisor")
-    return sum(1 for line in lines if re.search(rb'"role"\s*:\s*"assistant"', line) and RAW_RUN.search(line))
+    starts = [(rb'"role"\s*:\s*"assistant"', RAW_RUN), (rb'"role"\s*:\s*"user"', TYPED.pattern.encode())]
+    return sum(1 for line in lines if any(re.search(role, line) and re.search(start, line) for role, start in starts))
 
 
 def said(transcript):

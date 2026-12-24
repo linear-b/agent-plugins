@@ -29,6 +29,7 @@ TOOLS = {
     "powershell": "Bash",
     "edit": "Edit",
     "apply_patch": "Edit",
+    "str_replace_editor": "Edit",
     "create": "Write",
     "task": "Agent",
     "skill": "Skill",
@@ -44,13 +45,17 @@ def in_folder(folder, path):
     return os.path.join(folder, str(path)) if path else ""
 
 
+def files_of(args, folder=""):
+    """The files a call names: one, or each of a patch's."""
+    named = PATCHED.findall(args) if isinstance(args, str) else [as_dict(args).get("path")]
+    return [in_folder(folder, path) for path in named if path]
+
+
 def tool_input(name, args, folder=""):
     """The call's arguments under Claude's names. args: a dict, or apply_patch's text."""
-    if name in ("Edit", "Write") and isinstance(args, str):
-        return {"file_path": in_folder(folder, next(iter(PATCHED.findall(args)), ""))}
-    args = as_dict(args)
     if name in ("Read", "Edit", "Write"):
-        return {"file_path": in_folder(folder, args.get("path"))}
+        return {"file_path": next(iter(files_of(args, folder)), "")}
+    args = as_dict(args)
     if name == "Bash":
         return {"command": str(args.get("command") or "")}
     if name == "Skill":
@@ -149,9 +154,9 @@ def convert(lines, state, session_id, shell="", used=None):
         if kind in ("skill.invoked", "skill.invoked_ref") and data.get("trigger") == "user-invoked":
             state["typed"] = str(data.get("name") or "")  # logged just before the typed message; _ref from its second use on
         elif kind == "user.message":
-            typed, state["typed"] = state["typed"], ""
             if data.get("source") or data.get("isAutopilotContinuation"):
-                continue  # not typed: a skill's text, a subagent's task, autopilot going on
+                continue  # not typed: a skill's text, a memory, a subagent's task, autopilot going on
+            typed, state["typed"] = state["typed"], ""
             text = str(data.get("content") or "")
             if typed:  # as Claude Code logs a typed skill
                 text = f"<command-message>{typed}</command-message>\n<command-name>/{typed}</command-name>"
@@ -198,9 +203,9 @@ def edit_ends(source):
             continue
         kind, data = event.get("type"), as_dict(event.get("data"))
         if kind == "tool.execution_start" and _tool(data) in ("Edit", "Write"):
-            paths[data.get("toolCallId")] = tool_input(_tool(data), data.get("arguments"))["file_path"]
+            paths[data.get("toolCallId")] = files_of(data.get("arguments"))
         elif kind == "tool.execution_complete" and data.get("toolCallId") in paths:
-            ends.append((paths[data["toolCallId"]], event.get("timestamp")))
+            ends += [(path, event.get("timestamp")) for path in paths[data["toolCallId"]]]
         elif kind == "abort":
             turn_end = event.get("timestamp") or turn_end
     return ends, turn_end

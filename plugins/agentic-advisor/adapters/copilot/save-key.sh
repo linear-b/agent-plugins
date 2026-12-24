@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
 # Saves the LinearB key where the Copilot hooks read it, for an editor that doesn't get your shell's variables.
 #   save-key.sh            $LINEARB_API_TOKEN, else asked for; keeps $LINEARB_API_URL with it when set
-#   save-key.sh --remove   delete the saved key and what the Copilot hooks keep on this machine
+#   save-key.sh --remove   delete the saved key, its address and what the Copilot hooks keep on this machine
 set -euo pipefail
 
 file="${HOME:?}/.config/linearb/agentic-advisor.env"
+umask 077
+settings() { grep -v "$@" "$file" 2>/dev/null || true; }   # the saved ones, without some
 case "${1:-}" in
   "") ;;
   --remove)
     cache="${XDG_CACHE_HOME:-$HOME/.cache}/agentic-advisor"
-    rm -rf "$file" "$cache/copilot" "$cache"/health.copilot.*
+    if [ -f "$file" ]; then   # other settings stay; an address without its key would get any other key
+      settings -e '^LINEARB_API_TOKEN=' -e '^LINEARB_API_URL=' > "$file.new"
+      mv "$file.new" "$file"
+      [ -s "$file" ] || rm -f "$file"
+    fi
+    rm -rf "$cache/copilot" "$cache"/health.copilot.*
     echo "Removed the saved LinearB key."
     exit 0 ;;
   *) echo "Unknown option (use no option, or --remove)" >&2; exit 1 ;;   # never echo it: may be a token
@@ -22,10 +29,16 @@ if [ -z "$token" ] && { : </dev/tty; } 2>/dev/null; then
 fi
 [ -n "$token" ] || { echo "Set LINEARB_API_TOKEN or run it in a terminal to type the key." >&2; exit 1; }
 
-umask 077
 mkdir -p "$(dirname "$file")"
+# A saved address stays only with the key it was saved for: another one must not be sent there.
+old="$(sed -n 's/^LINEARB_API_TOKEN=//p' "$file" 2>/dev/null || true)"
+drop="${LINEARB_API_URL:-}"
+if [ -z "$drop" ] && [ -n "$old" ] && [ "$old" != "$token" ] && grep -q '^LINEARB_API_URL=.' "$file"; then
+  drop=yes
+  echo "The saved LinearB address was the old key's, so it's removed. On-prem or regional: run this again with LINEARB_API_URL set."
+fi
 { # other settings in the file stay
-  [ ! -f "$file" ] || grep -v -e '^LINEARB_API_TOKEN=' ${LINEARB_API_URL:+-e '^LINEARB_API_URL='} "$file" || true
+  settings -e '^LINEARB_API_TOKEN=' ${drop:+-e '^LINEARB_API_URL='}
   printf 'LINEARB_API_TOKEN=%s\n' "$token"
   [ -z "${LINEARB_API_URL:-}" ] || printf 'LINEARB_API_URL=%s\n' "$LINEARB_API_URL"
 } > "$file.new"

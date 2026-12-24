@@ -38,6 +38,19 @@
         ]
       }
     ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "bash": "\"${PLUGIN_ROOT}\"/hooks/run.sh ../adapters/copilot/copilot_hook || true",
+            "powershell": "exit 0",
+            "timeoutSec": 10
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [

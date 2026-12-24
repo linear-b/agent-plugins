@@ -62,6 +62,8 @@ add_verdict() { printf '%s\n' '{"type":"assistant","timestamp":"2026-01-01T00:00
 add_skill_body() { printf '%s\n' '{"type":"user","isMeta":true,"message":{"role":"user","content":[{"type":"text","text":"Example: > LinearB: api-service — HIGH effort (rework 3.4%) — small steps."}]}}' >> "$TRANSCRIPT"; }
 # The fallback: the agent reads the skill's SKILL.md instead of calling the Skill tool.
 add_skill_read() { printf '%s\n' '{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"role":"assistant","model":"m","usage":{"output_tokens":10},"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/x/plugins/agentic-advisor/skills/agentic-advisor/SKILL.md"}}]}}' >> "$TRANSCRIPT"; }
+# A typed skill logs no Skill call, only the command.
+add_typed() { printf '%s\n' '{"type":"user","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"<command-message>agentic-advisor:agentic-advisor</command-message>\n<command-name>/agentic-advisor:agentic-advisor</command-name>"}}' >> "$TRANSCRIPT"; }
 add_skipped() { printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"> LinearB: widgets — skipped (not a code task)"}]}}' >> "$TRANSCRIPT"; }
 add_verdict_for() { printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"> LinearB: %s — MEDIUM effort (x) — y."}]}}\n' "$1" >> "$TRANSCRIPT"; }
 # Reporter posts from a detached process; wait briefly for the stub to record calls.
@@ -170,6 +172,15 @@ add_skill_read; add_skill_body; add_verdict
 add_stage2
 run "$TRIGGER" PreToolUse "$(tool Edit app.js)"
 check "trigger: grading via the SKILL.md fallback (no Skill call) releases the edit" silent
+teardown
+
+setup
+add_typed; add_skill_body
+run "$TRIGGER" PreToolUse "$(tool Edit app.js)"
+check "trigger: a typed skill without a verdict line is held" wants_line
+add_verdict; add_stage2
+run "$TRIGGER" PreToolUse "$(tool Edit app.js)"
+check "trigger: a typed skill's verdict releases the edit" silent
 teardown
 
 setup

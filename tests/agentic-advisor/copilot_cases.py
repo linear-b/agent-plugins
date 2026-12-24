@@ -1,8 +1,10 @@
 """Cases for the GitHub Copilot adapter, run the way adapters/copilot/hooks.json starts it, with a stubbed curl. Run with python3."""
 
+import fcntl
 import json
 import os
 import pathlib
+import signal
 import stat
 import subprocess
 import sys
@@ -168,6 +170,19 @@ def test_a_patch_is_held_for_its_code_file(box):
     assert denied(box.pre("Edit", patch.format(box.repo, code)))
 
 
+def test_a_patch_over_two_repos_is_held_for_each(box):
+    other = box.tmp / "other"
+    box.git("init", "-q", "-b", "main", str(other))
+    box.git("remote", "add", "origin", "git@github.com:acme/other.git", at=other)
+    box.git("-c", "user.name=Dev", "-c", "user.email=dev@example.com", "commit", "-q", "--allow-empty", "-m", "init", at=other)
+    patch = f"*** Begin Patch\n*** Update File: app.py\n@@\n-a\n+b\n*** Add File: {other}/new/b.py\n+x\n*** End Patch\n"
+    box.graded()
+    assert denied(box.pre("Edit", patch))
+    assert {b["repo_url"] for b in box.bodies("grade")} == {"https://github.com/acme/other.git"}
+    box.graded(VERDICT.replace("widgets", "other"))
+    assert box.pre("Edit", patch) == {}
+
+
 def test_a_patch_with_relative_paths_is_this_repos(box):
     patch = "*** Begin Patch\n*** Update File: app.py\n@@\n-a\n+b\n*** End Patch\n"
     assert '"grade":"LOW"' in denied(box.pre("Edit", patch))
@@ -190,6 +205,35 @@ def test_a_subagent_spawn_is_held(box):
 def test_a_skill_run_no_prompt_asked_for_gets_the_figures(box):
     assert '"grade":"LOW"' in box.pre("skill", {"skill": "agentic-advisor"})["additionalContext"]
     assert box.pre("skill", {"skill": "other"}) == {}
+
+
+def typed(args=""):
+    """What Copilot gives the prompt hook for a typed /agentic-advisor."""
+    text = (PLUGIN / "skills/agentic-advisor/SKILL.md").read_text()
+    said = 'The user explicitly invoked the "/agentic-advisor:agentic-advisor" skill. Follow its instructions now.'
+    more = f"\n\nARGUMENTS: {args}" if args else ""
+    return f'{said}\n\n<skill-context name="agentic-advisor">\nBase directory for this skill: /x\n\n{text}{more}\n</skill-context>'
+
+
+@pytest.mark.parametrize("args,ticket", [("", None), ("look at ABC-12", "ABC-12")])
+def test_a_typed_skill_gets_the_figures(box, args, ticket):
+    context = box.hook("UserPromptSubmit", prompt=typed(args))["additionalContext"]
+    assert '"grade":"LOW"' in context and "MANDATORY" not in context  # the skill is already in the context
+    (body,) = box.bodies("grade")
+    assert body.get("ticket_key") == ticket  # not the sample one in the skill's text
+
+
+def test_another_typed_skills_text_asks_for_nothing(box):
+    prompt = typed().replace("agentic-advisor", "review")
+    assert box.hook("UserPromptSubmit", prompt=prompt) == {}
+
+
+def test_a_typed_skills_verdict_counts(box):
+    box.log("skill.invoked", {"name": "agentic-advisor", "trigger": "user-invoked"})
+    box.log("user.message", {"content": "/agentic-advisor:agentic-advisor"})
+    assert denied(box.edit())
+    box.tool("s2", "bash", {"command": f"printf '%s\\n' '{VERDICT}'"})
+    assert box.edit() == {}
 
 
 def test_off_switch(box):
@@ -241,11 +285,17 @@ def test_save_key(box):
     assert run() == f"LINEARB_API_TOKEN={KEY}\nLINEARB_API_URL=http://127.0.0.1:9\n"
     assert stat.S_IMODE(saved.stat().st_mode) == 0o600
     saved.write_text(saved.read_text() + "LINEARB_AGENTIC_ADVISOR_MODES=observability\n")
-    text = run(LINEARB_API_TOKEN="new", LINEARB_API_URL="")
-    assert text == "LINEARB_API_URL=http://127.0.0.1:9\nLINEARB_AGENTIC_ADVISOR_MODES=observability\nLINEARB_API_TOKEN=new\n"
+    kept = "LINEARB_AGENTIC_ADVISOR_MODES=observability\n"
+    assert run(LINEARB_API_URL="") == f"LINEARB_API_URL=http://127.0.0.1:9\n{kept}LINEARB_API_TOKEN={KEY}\n"  # the same key: its address
+    assert run(LINEARB_API_TOKEN="new", LINEARB_API_URL="") == f"{kept}LINEARB_API_TOKEN=new\n"  # never sent to the old key's address
+    saved.write_text("LINEARB_API_URL=http://127.0.0.1:9\n")  # an address for any key
+    assert run(LINEARB_API_TOKEN="new", LINEARB_API_URL="") == "LINEARB_API_URL=http://127.0.0.1:9\nLINEARB_API_TOKEN=new\n"
     del box.env["LINEARB_API_TOKEN"]
     assert '"grade"' in box.hook("UserPromptSubmit", prompt="fix the parser")["additionalContext"]  # the hook reads it
-    assert run("--remove") is None
+    saved.write_text(saved.read_text() + "LINEARB_TELEMETRY=0\n")
+    assert run("--remove") == "LINEARB_TELEMETRY=0\n"
+    saved.write_text("LINEARB_API_TOKEN=new\n")
+    assert run("--remove") is None and run("--remove") is None
 
 
 def test_report(box):
@@ -283,6 +333,90 @@ def test_report(box):
     assert list(folder.glob(f"{SID}*"))
     box.hook("SessionEnd", reason="complete")
     assert not list(folder.glob(f"{SID}*"))  # the copy holds prompts and code
+
+
+def start_hook(box, event):
+    """The hook in a process group of its own, as Copilot runs it."""
+    hooks = json.loads((PLUGIN / "adapters/copilot/hooks.json").read_text())["hooks"]
+    out = subprocess.Popen(["bash", "-c", hooks[event][0]["hooks"][0]["bash"]], stdin=subprocess.PIPE, env=box.env, start_new_session=True)
+    out.stdin.write(json.dumps({"hook_event_name": event, "session_id": SID, "cwd": str(box.repo)}).encode())
+    out.stdin.close()
+    return out
+
+
+def gone(path):
+    for _ in range(150):
+        if not path.exists():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_an_exit_that_kills_the_hook_still_reports_and_cleans_up(box):
+    box.env["LINEARB_AGENTIC_ADVISOR_MODES"] = "observability"
+    box.log("user.message", {"content": "fix the parser"})
+    copy = box.tmp / f"home/.cache/agentic-advisor/copilot/{SID}.jsonl"
+    box.edit()
+    assert copy.exists()
+    (box.tmp / "bin/git").write_text(f'#!/bin/sh\nsleep 0.8\nPATH="{os.environ["PATH"]}" exec git "$@"\n')
+    (box.tmp / "bin/git").chmod(0o755)
+    hook = start_hook(box, "SessionEnd")
+    time.sleep(1.5)
+    os.killpg(hook.pid, signal.SIGKILL)
+    hook.wait()
+    assert copy.exists()  # killed before it was done
+    assert gone(copy) and any(e["metric_name"].endswith(".coding_activity") for e in box.bodies("call", 3))
+
+
+def test_the_sessions_end_waits_for_the_last_turns_report(box):
+    box.edit()
+    folder = box.tmp / "home/.cache/agentic-advisor/copilot"
+    with open(folder / f"{SID}.report", "a") as stop:
+        fcntl.flock(stop, fcntl.LOCK_EX)
+        hook = start_hook(box, "SessionEnd")
+        time.sleep(1.5)
+        assert (folder / f"{SID}.jsonl").exists()
+    assert gone(folder / f"{SID}.jsonl")
+    hook.wait()
+
+
+def shell_lines(box):
+    box.hook("Stop")
+    for n in range(1, 40):
+        tags = [e["tags"] for e in box.bodies("call", n) if e["metric_name"].endswith(".coding_activity")]
+        if tags:
+            return tags[0]["shell_lines_added"]
+
+
+def test_a_shell_tool_that_failed_still_counts_its_lines(box):
+    box.env["LINEARB_AGENTIC_ADVISOR_MODES"] = "observability"
+    box.log("user.message", {"content": "fix the parser"})
+    command = {"command": "make"}
+    box.hook("PreToolUse", tool_name="Bash", tool_input=command)
+    (box.repo / "app.py").write_text("a\nb\n")
+    box.hook("PostToolUseFailure", tool_name="Edit", tool_input={"path": "x"})  # Copilot ignores the matcher here
+    box.hook("PostToolUseFailure", tool_name="Bash", tool_input=command, error="lost the shell")
+    box.tool("b1", "bash", command, success=False, error={"message": "lost the shell"})
+    assert shell_lines(box) == "2"
+
+
+def test_a_patch_beside_a_shell_command_keeps_its_lines_out_of_it(box):
+    box.env["LINEARB_AGENTIC_ADVISOR_MODES"] = "observability"
+    box.log("user.message", {"content": "fix the parser"})
+    box.graded()
+    command = {"command": "make"}
+    box.hook("PreToolUse", tool_name="Bash", tool_input=command)
+    names = ("a.py", "b.py", "notes.md")
+    patch = "*** Begin Patch\n" + "".join(f"*** Add File: {n}\n+x\n" for n in names) + "*** End Patch"
+    assert box.pre("Edit", patch) == {}
+    for name in (*names, "made.py"):
+        (box.repo / name).write_text("x\n")
+    box.hook("PostToolUse", tool_name="Bash", tool_input=command)
+    box.tool("b1", "bash", command, shellExecution={"exitCode": 0})
+    assert shell_lines(box) == "1"
+    box.tool("p1", "apply_patch", patch)
+    ends, _ = ct.edit_ends(str(box.session))
+    assert [path for path, _ in ends] == list(names)
 
 
 def test_a_patch_is_one_edit_and_a_second_repo_reports_zero_tokens(box):
@@ -415,6 +549,7 @@ def test_only_typed_messages_are_prompts(event):
     typed = (event, {"name": "review", "trigger": "user-invoked"})
     records = converted(
         typed,
+        ("user.message", {"content": "", "source": "memory"}),
         ("user.message", {"content": "/plugin:review"}),
         ("user.message", {"content": "x", "source": "skill-review"}),
         ("user.message", {"content": "task", "source": "agent-1"}, {"agentId": "a1"}),
@@ -429,11 +564,12 @@ def test_tool_names():
     records = converted(
         start("1", "srv-get", {}, mcpServerName="my.srv", mcpToolName="get"),
         start("2", "web_fetch", {}),
-        start("3", "view", {"path": "/r/a"}, ),
+        start("3", "view", {"path": "/r/a"}),
+        start("5", "str_replace_editor", {"path": "/r/a"}),
         ("tool.execution_start", {"toolCallId": "4", "toolName": "edit", "arguments": {"path": "/r/a"}}, {"agentId": "a1"}),
     )
-    assert [result(r)["name"] for r in records] == ["mcp__my.srv__get", "WebFetch", "Read", "Edit"]
-    assert [r.get("isSidechain") for r in records] == [None, None, None, True]
+    assert [result(r)["name"] for r in records] == ["mcp__my.srv__get", "WebFetch", "Read", "Edit", "Edit"]
+    assert [r.get("isSidechain") for r in records] == [None, None, None, None, True]
 
 
 def test_the_copy_only_grows_and_a_rewound_session_is_read_again(box):

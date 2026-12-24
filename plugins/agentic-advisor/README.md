@@ -45,7 +45,7 @@ Then save your key where the hooks read it, and start a new session:
 ~/.copilot/installed-plugins/linearb-ai/agentic-advisor/adapters/copilot/save-key.sh
 ```
 
-It asks for the key (or takes `LINEARB_API_TOKEN`), and keeps `LINEARB_API_URL` with it when that's set. `--remove` deletes it. A CLI started from a shell that exports `LINEARB_API_TOKEN` needs no saved key.
+It asks for the key (or takes `LINEARB_API_TOKEN`), and keeps `LINEARB_API_URL` with it when that's set. A saved address goes with its key, so set it again when you change the key. `--remove` deletes both. A CLI started from a shell that exports `LINEARB_API_TOKEN` needs no saved key.
 
 **Whole org:** Copilot's managed settings install the plugin for everyone and keep it current. Put this in `copilot/managed-settings.json` of your enterprise's `.github-private` repo, or in the file your MDM delivers (macOS `/Library/Application Support/GitHubCopilot/managed-settings.json`, Linux `/etc/github-copilot/managed-settings.json`):
 
